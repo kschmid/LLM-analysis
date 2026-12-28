@@ -1,0 +1,9 @@
+# Synthetic scheduler configuration. The retry budget is illustrative.
+pause_mode: graceful
+cancel_mode: graceful
+on_restart:
+  explicitly_paused: stay_paused
+  interrupted_active: resume_after_reconciliation
+  cancelled: stay_cancelled
+infrastructure_retries:
+  max_retries_per_job: 2

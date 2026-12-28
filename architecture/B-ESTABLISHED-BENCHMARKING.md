@@ -105,7 +105,7 @@ llm-analysis cancel PLAN_ID
 - **`--apply`** revalidates and atomically accepts at most one active plan per endpoint. Persist the plan before dispatch. Reject a competing submission immediately with a nonzero exit status and the active plan ID. Never queue another plan for that endpoint. Submit separate plans for distinct endpoints, including identical replicas.
 - **`--rerun`** requests fresh attempts for all selected work. It also affects preview. Otherwise reuse compatible completed results, counting each independent repetition once. Run missing or invalid work. Preserve prior evidence, including valid zero scores.
 - **`--wait`** with `--apply` blocks until the submitted plan reaches a terminal state. Return zero for completed execution, including valid negative benchmark outcomes. Return nonzero on rejection, cancellation or incomplete execution. Without `--wait`, return the plan ID on acceptance.
-- **Status and cancellation** use the same client. Show plan and job IDs, progress and blocking reasons. Job cancellation stops only that job. Plan cancellation stops dispatch and cancels all unfinished jobs in the plan. Preserve completed results and partial evidence. Never retry cancelled jobs automatically.
+- **Status and cancellation** use the same client. Show plan and job IDs, progress and blocking reasons. Job cancellation applies only to the selected job. Plan cancellation stops dispatch and cancels pending jobs. Running jobs finish by default. See [execution and recovery](#6-execution-and-recovery) for immediate cancellation and pause. Preserve completed results and partial evidence. Never retry cancelled jobs automatically.
 
 Chain plans on one endpoint in a script. Here the second submission starts only after the first completes successfully.
 
@@ -223,3 +223,44 @@ Distinguish agent choices from harness or verifier changes. Preserve agent actio
 After scoring and evidence verification, remove owned trial containers, writable layers, temporary networks and disposable volumes. Preserve results and shared images. Reconcile interrupted cleanup on startup. Image removal is a separate explicit operation that checks active use and identifies affected replay manifests before deletion.
 
 Test with infrastructure egress blocked and empty transient caches. Exercise setup, inference, verification and evidence export. Check a missing image, a changed tag, an unavailable mirror package and an agent allowed public access. Verify that infrastructure never fetches a replacement, that one trial's installation cannot affect the next, and that replay detects a changed verifier dependency.
+
+## 6. Execution and recovery
+
+### 6.1 Durable state and operator controls
+
+Persist the requested action before acknowledging it. Track plan, job, repetition and attempt IDs, endpoint identity, worker ownership, reservations, timestamps, retry counts and evidence locations. Store operator intent separately from observed execution state. A crash while a plan is draining must preserve the pause or cancellation request.
+
+| Command | Running jobs | Pending jobs | Later action |
+|---|---|---|---|
+| `pause PLAN_ID` | Finish and save grades | Retain | Explicit resume |
+| `pause PLAN_ID --immediate` | Stop and preserve partial evidence | Retain | Explicit resume, including interrupted jobs |
+| `cancel PLAN_ID` | Finish and save grades | Cancel | Terminal |
+| `cancel PLAN_ID --immediate` | Stop and preserve partial evidence | Cancel | Terminal |
+
+Pause and cancellation are graceful by default. Stop new dispatch and retries for the affected work as soon as the request is accepted. Apply the same cancellation modes to `cancel JOB_ID` without disturbing sibling jobs. A cancelled job stays cancelled when its plan resumes. Preserve every completed grade, including zero. An interrupted attempt without a verdict remains ungraded.
+
+A paused plan retains its endpoint assignment under the one-plan rule. Release worker resources once attempts and cleanup finish. On `resume PLAN_ID`, revalidate deployment identity, protocol, environment manifest and resource availability before dispatching remaining work. Report mismatches and block affected jobs. Repeated control requests must never duplicate work.
+
+### 6.2 Planned reboot and shutdown
+
+```sh
+llm-analysis pause --all --wait
+```
+
+Stop admission and dispatch across the scheduler before taking the set of plans to pause. Keep admission closed through the drain. Return success only when running jobs have finished, evidence is durable, cleanup is complete and no affected work remains active. Report blockers and return nonzero if safe completion cannot be confirmed. A waiting client disconnect must never discard the requested action.
+
+After restart, use `llm-analysis status` and `llm-analysis resume PLAN_ID` for each plan to continue. An explicit pause survives any number of restarts. A graceful scheduler shutdown without an explicit pause drains running jobs and preserves active intent for automatic continuation. An interrupted drain follows the recovery rules below. A pause is nonterminal for `submit --wait`.
+
+### 6.3 Startup reconciliation and retries
+
+Before accepting new work, reconcile the durable state with live workers, owned containers and stored evidence. Run cleanup even after a hard reset. Preserve completed results before deleting disposable resources. Reattach to surviving attempts where supported. If ownership or liveness is uncertain, block duplicate dispatch until resolved.
+
+- **Explicitly paused or pausing** — complete any outstanding drain or immediate stop, then stay paused. Never start a replacement attempt until explicitly resumed.
+- **Active when interrupted** — automatically resume outstanding jobs after reconciliation and validation. Preserve the original ordering and concurrency rules.
+- **Cancelling, cancelled or completed** — finish outstanding cancellation and cleanup, then keep the terminal outcome. Never resubmit cancelled or completed work automatically.
+
+Resume at the smallest independently recoverable unit. Use a checkpoint only if the harness supports it and its identity and protocol match. Otherwise create a fresh attempt under the same job and repetition once the old attempt is confirmed stopped. For example, a saved agent transcript alone cannot restore a sandbox. Never count two attempts as independent repetitions.
+
+Apply the [configured retry budget](../examples/recovery.yaml) to eligible infrastructure failures across restarts. Record every retry reason. Respect protocol limits, including published timeouts. Never retry a valid model failure automatically. When retries are exhausted, preserve the incomplete outcome and expose it in status.
+
+Test crashes during a graceful pause, after grading but before cleanup, and during retry. Verify that explicit pauses survive restart, active work resumes once, immediate cancellation stays terminal and a planned reboot preserves pending jobs.

@@ -21,12 +21,24 @@ These synthetic YAML files illustrate the proposed configuration format. The dom
 - **B** · Start with [one task](examples/single-task.yaml) or a [mixed plan](examples/plan.yaml) that repeats a whole benchmark twice and two selected tasks four times each. The scheduler uses a separate [worker inventory](examples/workers.yaml). Only worker-b meets the [native verifier requirements](examples/benchmark.yaml). Either worker can run the [text tasks](examples/text-benchmark.yaml).
 - **Scheduler** · The [resource policy](examples/resources.yaml) sets headroom, a configurable multiplier for measured peaks and fallback estimates. The [reservation rules](architecture/B-ESTABLISHED-BENCHMARKING.md#4-resource-management) apply across plans sharing a worker.
 - **Environments** · The [environment policy](examples/environments.yaml) keeps the infrastructure offline during execution. The [synthetic resolution examples](examples/network-resolution.yaml) show how a public agent can have an offline verifier and how explicit permissions differ from defaults. See [environment and image management](architecture/B-ESTABLISHED-BENCHMARKING.md#5-environment-and-image-management).
+- **Recovery** · The [scheduler policy](examples/recovery.yaml) preserves explicit pauses across restarts. See [execution and recovery](architecture/B-ESTABLISHED-BENCHMARKING.md#6-execution-and-recovery) for cancellation, crash recovery and planned reboots.
 
 The examples assume both definitions are registered under their `benchmark` names and the endpoint profile under `demo-hosted`. Preview the [execution plan](architecture/B-ESTABLISHED-BENCHMARKING.md#3-execution-planning) first. Add `--apply` to submit and `--wait` to block until completion.
 
 ```sh
 llm-analysis submit examples/plan.yaml --endpoint demo-hosted
 llm-analysis submit examples/plan.yaml --endpoint demo-hosted --apply --wait
+```
+
+For a planned reboot, wait for the scheduler to preserve results and finish cleanup. After restart, check status and resume the selected plan explicitly.
+
+```sh
+# Before reboot
+llm-analysis pause --all --wait
+
+# After restart
+llm-analysis status
+llm-analysis resume PLAN_ID
 ```
 
 ## Evaluating archived measurements
