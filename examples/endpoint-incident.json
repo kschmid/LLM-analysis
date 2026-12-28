@@ -1,0 +1,18 @@
+{
+  "incident_id": "demo-incident-1",
+  "job_id": "demo-job-7",
+  "repetition": 1,
+  "attempt_id": "demo-attempt-1",
+  "category": "endpoint_unavailable",
+  "observed_at": "2026-01-01T10:00:00Z",
+  "symptom": "connection_reset",
+  "confirmed_cause": null,
+  "grade_validity": "ungraded",
+  "score": null,
+  "recovery": "retry_if_eligible",
+  "status": "resolved",
+  "resolved_at": "2026-01-01T10:05:00Z",
+  "resolution": "verified_restart",
+  "include_in_scoring": false,
+  "include_in_reliability": false
+}

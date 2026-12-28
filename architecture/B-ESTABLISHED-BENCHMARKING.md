@@ -128,7 +128,7 @@ The scheduler coordinates CPU, RAM, disk, file access and other shared reservati
 
 Before dispatch on startup, reconcile persisted jobs, reservations, live processes and owned containers. Verify and preserve evidence before cleanup. Reattach to surviving work where supported. Resume from a verified checkpoint when the protocol permits, otherwise start a fresh attempt for eligible interrupted work. Prevent duplicate execution and retain endpoint ownership through recovery and cleanup.
 
-Bound automatic retries to eligible infrastructure failures. Respect published limits and preserve valid benchmark failures. Record why each retry occurred. Keep native scoring with the runner. Analysis and visualization consume saved results independently of submission, scheduling and completion. Define their interfaces later from concrete use cases.
+Bound automatic retries to eligible infrastructure failures and endpoint interruptions under [section 8](#8-failure-classification). Respect published limits and preserve valid benchmark failures. Record why each retry occurred. Keep native scoring with the runner. Analysis and visualization consume saved results independently of submission, scheduling and completion. Define their interfaces later from concrete use cases.
 
 ## 4. Resource management
 
@@ -261,7 +261,7 @@ Before accepting new work, reconcile the durable state with live workers, owned 
 
 Resume at the smallest independently recoverable unit. Use a checkpoint only if the harness supports it and its identity and protocol match. Otherwise create a fresh attempt under the same job and repetition once the old attempt is confirmed stopped. For example, a saved agent transcript alone cannot restore a sandbox. Never count two attempts as independent repetitions.
 
-Apply the [configured retry budget](../examples/recovery.yaml) to eligible infrastructure failures across restarts. Record every retry reason. Respect protocol limits, including published timeouts. Never retry a valid model failure automatically. When retries are exhausted, preserve the incomplete outcome and expose it in status.
+Apply the [configured retry budget](../examples/recovery.yaml) to eligible infrastructure failures and endpoint interruptions across restarts. Record every retry reason. Respect protocol limits, including published timeouts. Never retry a valid model failure automatically. When retries are exhausted, preserve the incomplete outcome and expose it in status.
 
 Test crashes during a graceful pause, after grading but before cleanup, and during retry. Verify that explicit pauses survive restart, active work resumes once, immediate cancellation stays terminal and a planned reboot preserves pending jobs.
 
@@ -308,3 +308,34 @@ Use the [storage policy](../examples/storage.yaml) and [example artifact referen
 - **Availability** — verify references before replay. If an image is missing, report its identity and block the affected replay until initialization restores and verifies it. Never silently substitute a newer tag. A local image ID alone cannot retrieve an image from a registry. Missing execution artifacts do not invalidate existing grades or prevent analysis supported by the archived evidence.
 
 Test transfer to a machine without Docker, catalog reconstruction, corrupted evidence, an unavailable image and two runs sharing a dataset and image without additional artifact copies.
+
+## 8. Failure classification
+
+### 8.1 Classify each attempt
+
+Record three independent fields for each unsuccessful attempt. Capture the observed category and any confirmed cause, the validity of the grade and the permitted recovery action. Preserve native verdicts, timestamps, execution phase and supporting evidence. Use stable codes in the archive and status output.
+
+| Category | Example | Grade and recovery |
+|---|---|---|
+| `model_failure` | Incorrect answer, refusal, invalid tool call | Preserve a valid native grade. No automatic retry. |
+| `published_limit` | Published time, token or tool budget exhausted | Apply the protocol's scoring rule. Never extend the limit or retry to improve a result. |
+| `infrastructure_failure` | Host reset, disk exhaustion, sandbox startup failure | If ungraded, retry eligible work within the recovery budget after the blocker clears. |
+| `endpoint_unavailable` | Connection loss, unreachable API, confirmed engine crash | Diagnostic incident only. Follow section 8.2. |
+| `benchmark_defect` | Broken verifier or incorrect reference | Flag the affected grade for review. Regrade or rerun after a verified correction and record the revised protocol identity. |
+| `configuration_error` | Missing dependency or incompatible environment | Block affected work until corrected and revalidated. |
+| `operator_interruption` | Pause or cancellation | Preserve completed grades and apply the requested action under section 6. |
+| `unknown` | Insufficient or conflicting evidence | Preserve evidence and request review before retrying or changing grade validity. |
+
+Distinguish a published timeout from a transport timeout. Never infer the cause from a zero score or an exception alone. Use `valid`, `ungraded` or `under_review` for grade validity. Report incomplete coverage and preserve published denominators. A missing verdict never becomes a zero by default.
+
+### 8.2 Endpoint incidents
+
+Record `endpoint_unavailable` when a request cannot reach the endpoint or loses its connection. Leave the cause unknown unless supported by independent evidence. For example, an engine process exit log can confirm a crash. A connection reset alone cannot. Keep diagnostic records free of credentials.
+
+Exclude both open and resolved endpoint incidents from all scoring and operational reliability assessments, even when a crash is confirmed. An interrupted attempt without a valid result leaves the item incomplete. Preserve any valid grade already obtained. Score only the valid attempt for each requested repetition.
+
+Mark the incident resolved after a successful run on the affected endpoint or a verified restart that restores service. Resolution does not complete an ungraded item. Record the resolution time and evidence separately from the original failure. If the API or deployment changed, block resumption until revalidated. Keep results from changed deployments under distinct identities.
+
+Use the [shared recovery budget](../examples/recovery.yaml) only where the protocol and execution phase allow another attempt. Respect the Harbor restrictions in section 1. Never create an extra repetition or override a cancellation. Once the budget is exhausted, expose remaining work as incomplete.
+
+The [synthetic incident](../examples/endpoint-incident.json) shows a resolved connection reset with no confirmed cause. Test that resolving it leaves the score empty, a later valid zero counts exactly once, and neither event attributes a reliability penalty to the endpoint.

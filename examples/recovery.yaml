@@ -7,3 +7,10 @@ on_restart:
   cancelled: stay_cancelled
 infrastructure_retries:
   max_retries_per_job: 2
+endpoint_unavailable:
+  handling: diagnostics_only
+  retry: shared_infrastructure_budget_if_eligible
+  resolve_on: [successful_run, verified_restart]
+  on_api_or_deployment_change: block_until_revalidated
+  include_in_scoring: false
+  include_in_reliability: false
