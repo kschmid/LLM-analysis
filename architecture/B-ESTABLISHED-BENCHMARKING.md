@@ -339,3 +339,35 @@ Mark the incident resolved after a successful run on the affected endpoint or a 
 Use the [shared recovery budget](../examples/recovery.yaml) only where the protocol and execution phase allow another attempt. Respect the Harbor restrictions in section 1. Never create an extra repetition or override a cancellation. Once the budget is exhausted, expose remaining work as incomplete.
 
 The [synthetic incident](../examples/endpoint-incident.json) shows a resolved connection reset with no confirmed cause. Test that resolving it leaves the score empty, a later valid zero counts exactly once, and neither event attributes a reliability penalty to the endpoint.
+
+## 9. Monitoring and progress reporting
+
+### 9.1 Status interface
+
+Use one read-only interface for A and B. Default to a human-readable snapshot. Support filtering by plan or job, live refresh and versioned JSON for scripts.
+
+```sh
+llm-analysis status
+llm-analysis status PLAN_ID
+llm-analysis status JOB_ID
+llm-analysis status --watch
+llm-analysis status PLAN_ID --json
+```
+
+Return one JSON object per snapshot, one per line when combining `--watch` and `--json`. Keep diagnostics on standard error. Closing a watcher must leave execution unchanged. The [example snapshot](../examples/status.json) shows a retry of the [single-task plan](../examples/single-task.yaml) after a resolved endpoint incident.
+
+### 9.2 Progress and blockers
+
+- **Overview** — show endpoints, plan IDs, states, completed and remaining work. Count each scheduled job once across retries. A valid zero counts as completed. Show blocked, incomplete and cancelled work separately. Break down progress by benchmark and repetition.
+- **Job detail** — identify task, repetition, attempt, worker, phase, elapsed time, applicable timeout and last observed activity. Distinguish stale telemetry from a confirmed stall. Link to available logs and evidence.
+- **Resources** — show measured usage, reservations and capacity available for new work after headroom. Identify the limiting resource, incompatible worker or exclusive reservation for blocked jobs.
+- **Estimates** — use comparable historical task durations and current throughput at the observed concurrency. Show a range, its basis and observation time. Return unknown with a reason if evidence is insufficient or progress is blocked indefinitely.
+- **Incidents** — show interruptions, retries, resolution and required intervention. Keep endpoint incidents diagnostic only as specified in section 8.
+
+### 9.3 Optional endpoint telemetry
+
+Configure read-only adapters per [endpoint profile](../examples/hosted.yaml). Where available, report active requests, output tokens per second and context utilization. Identify the source, scope, sampling time, units and rate window. Keep client observations distinct from endpoint-wide measurements. Report a utilization fraction only when the corresponding capacity is known.
+
+Use configurable polling and stale-data intervals. Represent unavailable values as `null` with a reason. Preserve measured zeros. Never infer endpoint failure from a missing metric. Monitoring must work without an adapter and must never issue synthetic inference requests, expose credentials or affect scheduling or scoring merely because telemetry is unavailable.
+
+Test a retry without double counting, a paused plan, a blocked job, sparse history, a stale adapter, measured zero throughput and an endpoint without monitoring support.

@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "observed_at": "2026-01-01T10:06:00Z",
+  "plan_id": "demo-plan-1",
+  "endpoint_id": "demo-hosted",
+  "state": "running",
+  "jobs": {"total": 1, "completed": 0, "running": 1, "pending": 0, "blocked": 0, "incomplete": 0, "cancelled": 0},
+  "eta": {"remaining_seconds_range": null, "reason": "insufficient_history"},
+  "active_jobs": [
+    {
+      "job_id": "demo-job-7",
+      "benchmark": "example-text",
+      "task": "short-answer",
+      "repetition": 1,
+      "attempt": 2,
+      "worker": "worker-a",
+      "phase": "inference",
+      "elapsed_seconds": 30,
+      "timeout_seconds": null,
+      "last_activity_at": "2026-01-01T10:05:58Z"
+    }
+  ],
+  "workers": [
+    {
+      "id": "worker-a",
+      "cpu_vcpu": {"available": 5.85, "reserved": 0.65, "used": 0.23},
+      "memory_mib": {"available": 20864, "reserved": 640, "used": 432},
+      "disk_mib": {"available": 89088, "reserved": 272, "used": 1024}
+    }
+  ],
+  "telemetry": {
+    "source": "demo-telemetry",
+    "sampled_at": "2026-01-01T10:05:55Z",
+    "window_seconds": 10,
+    "active_requests": 1,
+    "output_tokens_per_second": 0,
+    "context_utilization_fraction": null,
+    "unavailable": {"context_utilization_fraction": "unsupported"}
+  },
+  "incidents": [{"id": "demo-incident-1", "status": "resolved", "action_required": false}]
+}

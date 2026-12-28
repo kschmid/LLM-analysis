@@ -24,6 +24,7 @@ These synthetic YAML files illustrate the proposed configuration format. The dom
 - **Recovery** · The [scheduler policy](examples/recovery.yaml) preserves explicit pauses across restarts. See [execution and recovery](architecture/B-ESTABLISHED-BENCHMARKING.md#6-execution-and-recovery) for cancellation, crash recovery and planned reboots.
 - **Storage** · The [storage policy](examples/storage.yaml) keeps datasets in shared storage and images in the container runtime. The [manifest excerpt](examples/artifact-references.json) uses placeholder digests. See [result storage and provenance](architecture/B-ESTABLISHED-BENCHMARKING.md#7-result-storage-and-provenance).
 - **Failures** · The [endpoint incident](examples/endpoint-incident.json) shows a verified restart with the original attempt still ungraded. See [failure classification](architecture/B-ESTABLISHED-BENCHMARKING.md#8-failure-classification) for scoring and retry rules.
+- **Monitoring** · The [status snapshot](examples/status.json) illustrates progress, available resources and optional endpoint metrics. See [monitoring and progress reporting](architecture/B-ESTABLISHED-BENCHMARKING.md#9-monitoring-and-progress-reporting).
 
 The examples assume both definitions are registered under their `benchmark` names and the endpoint profile under `demo-hosted`. Preview the [execution plan](architecture/B-ESTABLISHED-BENCHMARKING.md#3-execution-planning) first. Add `--apply` to submit and `--wait` to block until completion.
 
