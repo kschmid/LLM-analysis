@@ -172,3 +172,39 @@ Use the highest valid peak across comparable completed attempts. Match task revi
 After OOM, swap use or resource throttling, flag the affected resource and suspend reductions until reviewed and revalidated. Reserve the full limit where known. Otherwise require a reviewed conservative estimate. Never increase a published limit automatically. Reconcile reservations on restart and release them only when their resources are free.
 
 Test cold starts, capped estimates, unbounded sidecars, a larger verifier, simultaneous submissions on a shared worker, exhausted headroom and recovery after a pressure event.
+
+## 5. Environment and image management
+
+### 5.1 Initialization and updates
+
+Initialize selected benchmark revisions before execution. Resolve upstream definitions and prepare the complete task set for each target platform. Include registry metadata, datasets and media, grading data, harnesses, agent tools, interpreters, sandbox images, verifiers and supplementary services. Preload or disable optional network lookups such as model metadata updates.
+
+Use the runtime's native image store and layer reuse. Build or fetch each required artifact once per distinct identity and platform. Save a versioned manifest of exact revisions, checksums, resolved image digests, local build identities, base images, build inputs and package locks. Keep the required artifacts available for replay. A digest identifies an artifact but cannot restore a deleted copy.
+
+Repeated initialization verifies existing content and fills gaps. An explicit update creates a new manifest. Preserve previous revisions for replay and keep active runs bound to their original manifest. Preview missing dependencies and disk requirements before applying changes.
+
+### 5.2 Network access by role
+
+The infrastructure must support offline execution after initialization. Allow configured inference endpoints and necessary internal coordination. Resolve the benchmark's network permissions separately for each task role, including agent, verifier and helper services. Keep required communication between task services available. Validate the [environment policy](../examples/environments.yaml) against the resolved protocol before admission.
+
+| Mode | Permitted access during execution |
+|---|---|
+| `offline` | Use local artifacts. Block external dependency lookups, downloads and implicit refreshes. |
+| `dependency_mirror` | Allow the designated internal, immutable repository snapshot. Disable upstream fallback and record the snapshot identity. |
+| `benchmark_required` | Preserve the role's upstream network policy, including any public access, restrictions or allowlists. This mode grants no additional permissions. |
+
+Keep infrastructure traffic separate from traffic initiated by a task. A network-enabled agent cannot authorize the scheduler to pull images. Apply a mirror only where the protocol permits it. Restricting a public agent to a frozen package set may change the problem it can solve. Report any such intentional change as a separate protocol variant. Block incompatible configurations before launch.
+
+### 5.3 Execution and evidence
+
+Verify the manifest and local image identities on the assigned worker before starting a trial. Disable automatic pulls, builds and updates. Block missing or changed infrastructure dependencies and identify the initialization step needed. Start fresh isolated environments from verified images. Never pass a previous trial's writable layer or mutable package cache to another trial.
+
+A fixed benchmark revision and image can still produce different environments if an agent installs packages or a verifier resolves unpinned dependencies. Record the baseline manifest, effective network policies and mirror identities. Where observable, record the initiating role, requested package, resolved version, source and artifact hash, including transitive dependencies. Exclude credentials. Mark unobserved resolution as unknown.
+
+Distinguish agent choices from harness or verifier changes. Preserve agent actions as trial evidence. Flag changed or unknown grading dependencies in comparisons and explain any exclusions. Do not claim exact environment replay when external content cannot be reconstructed.
+
+### 5.4 Cleanup and acceptance
+
+After scoring and evidence verification, remove owned trial containers, writable layers, temporary networks and disposable volumes. Preserve results and shared images. Reconcile interrupted cleanup on startup. Image removal is a separate explicit operation that checks active use and identifies affected replay manifests before deletion.
+
+Test with infrastructure egress blocked and empty transient caches. Exercise setup, inference, verification and evidence export. Check a missing image, a changed tag, an unavailable mirror package and an agent allowed public access. Verify that infrastructure never fetches a replacement, that one trial's installation cannot affect the next, and that replay detects a changed verifier dependency.

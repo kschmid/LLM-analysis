@@ -1,0 +1,22 @@
+# Synthetic initialization targets. The example assumes a compatible upstream
+# protocol for each role. Validate these choices against the resolved revision.
+infrastructure:
+  network: offline
+  image_pull: never
+  on_missing_dependency: block
+mirrors:
+  demo-packages:
+    snapshot: demo-snapshot-1
+    url: https://packages.example.invalid/snapshots/demo-snapshot-1/
+    upstream_fallback: false
+benchmarks:
+  example-text:
+    revision: demo-1
+    network:
+      runner: offline
+  example-native-verifier:
+    revision: demo-1
+    network:
+      agent: benchmark_required
+      verifier: dependency_mirror
+    verifier_mirror: demo-packages

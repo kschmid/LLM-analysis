@@ -1,5 +1,6 @@
 # Synthetic inventory for B. Verify capabilities on the workers at admission.
 resource_policy: resources.yaml
+environment_policy: environments.yaml
 workers:
   - id: worker-a
     os: linux
