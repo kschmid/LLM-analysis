@@ -1,0 +1,13 @@
+# Synthetic validation output for environments.yaml. These records are evidence,
+# never overrides. The sample framework defaults to public network access.
+benchmark: example-native-verifier
+revision: demo-1
+framework: demo-harness
+framework_version: demo-1
+tasks:
+  - id: example-isolated-grading
+    agent: {effective: public, source: framework_default}
+    verifier: {effective: no-network, source: verifier_environment}
+  - id: example-public-environment
+    agent: {effective: public, source: explicit_environment}
+    verifier: {effective: public, source: explicit_environment}

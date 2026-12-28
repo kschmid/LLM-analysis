@@ -195,6 +195,21 @@ The infrastructure must support offline execution after initialization. Allow co
 
 Keep infrastructure traffic separate from traffic initiated by a task. A network-enabled agent cannot authorize the scheduler to pull images. Apply a mirror only where the protocol permits it. Restricting a public agent to a frozen package set may change the problem it can solve. Report any such intentional change as a separate protocol variant. Block incompatible configurations before launch.
 
+#### Published network conditions
+
+Resolve [Harbor network policies](https://docs.harborframework.com/tasks/network-policies) for each phase. Record the effective permission and its source, including the framework version when a default applies. Keep benchmark intent, explicit task settings and inherited defaults distinguishable. Public access permits downloads without requiring any particular download.
+
+| Reviewed release | Agent access | Verifier access |
+|---|---|---|
+| Terminal-Bench 4.1.0 CPU-only | All 63 tasks inherit public access under Harbor 0.31.0. In 39 task histories the authors documented removing redundant `allow_internet=true` declarations. | `batched-eval-parity` and `lake-temp-glm` explicitly disable internet in the verifier environment. The other 61 inherit public access. |
+| SWE-rebench November 2026, Harbor release `2026-11` | All 100 tasks explicitly set `environment.network_mode = "public"`. | The verifier inherits the public environment policy in these tasks. |
+
+[Terminal-Bench 3.0](https://www.tbench.ai/news/terminal-bench-3-0) explicitly describes the open-internet design. The 4.1 findings above come from the CPU-only task definitions and their history. The [4.1 release notes](https://www.tbench.ai/news/terminal-bench-4-1) document verifier changes. The [SWE-rebench author's evaluation description](https://www.linkedin.com/pulse/swe-rebench-leaderboard-major-multilingual-update-ibragim-badertdinov-knc2e) explains why agents may fetch documentation and dependencies.
+
+Use `benchmark_required` for both roles in these releases. Preserve each verifier exception even when the agent has public access. Keep the infrastructure offline and prefer offline execution for other benchmarks where their protocols permit it. An offline-only agent run for either reviewed release is a separate protocol variant. Recheck permissions on every task or framework upgrade. Never hard-code these counts as scheduling rules.
+
+The [synthetic resolution examples](../examples/network-resolution.yaml) illustrate the evidence expected after validation. If the worker cannot enforce the resolved permissions, block the affected job and report the mismatch.
+
 ### 5.3 Execution and evidence
 
 Verify the manifest and local image identities on the assigned worker before starting a trial. Disable automatic pulls, builds and updates. Block missing or changed infrastructure dependencies and identify the initialization step needed. Start fresh isolated environments from verified images. Never pass a previous trial's writable layer or mutable package cache to another trial.

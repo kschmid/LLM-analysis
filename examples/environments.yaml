@@ -4,6 +4,7 @@ infrastructure:
   network: offline
   image_pull: never
   on_missing_dependency: block
+# Optional mirror for protocols that explicitly permit dependency_mirror.
 mirrors:
   demo-packages:
     snapshot: demo-snapshot-1
@@ -18,5 +19,4 @@ benchmarks:
     revision: demo-1
     network:
       agent: benchmark_required
-      verifier: dependency_mirror
-    verifier_mirror: demo-packages
+      verifier: benchmark_required
