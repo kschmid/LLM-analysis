@@ -1,0 +1,9 @@
+# Synthetic profile for A. The client needs network access and no local GPU.
+id: demo-hosted
+endpoint:
+  base_url: https://inference.example.invalid/v1
+  model: example-text
+  credential_env: EXAMPLE_API_KEY
+operating_points:
+  - {parallelism: 1, context: 65536}
+  - {parallelism: 6, context: 16384}

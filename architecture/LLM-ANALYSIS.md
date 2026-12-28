@@ -34,6 +34,14 @@ Sections 3 and 4 specify A. B uses its benchmark's own input selection, limits a
 
 Behavioural consistency is a comparison of observed answers and actions. Operational metrics accompany all four categories. A dedicated performance workload controls input length, generation length and concurrency for repeatable timing.
 
+### Platform portability
+
+The shared core, planner, API client and offline analysis must run on CPU-only x86-64 and ARM64 systems. Keep them independent of CPU vendor, GPU hardware, inference engine, operating-system-specific services, hypervisor and container runtime. Isolate platform-specific functions in optional adapters. Support a single host and deployments where the coordinator, workers and inference endpoints run on different machines or architectures.
+
+Configure endpoints, paths, credentials by reference, resource budgets and worker capabilities outside the code. Ship only synthetic examples. Allow hardware details to be unknown for hosted APIs. Require a capability only on the component that uses it. See [worker selection](B-ESTABLISHED-BENCHMARKING.md#worker-compatibility).
+
+Test planning, API measurement against a mock endpoint and offline comparison on both CPU architectures without GPU or sandbox dependencies. Replay the same saved evidence on both and verify identical eligibility decisions, comparison coverage and verdicts.
+
 ### Mandatory attribution for reused code
 
 Every reuse of third-party repository code in the core, A or B requires an explicit source reference. Maintain a version-controlled inventory linking each local use to the upstream project and repository URL, exact release or commit, applicable license, notices and local modifications. Distinguish imported dependencies from copied, adapted, vendored or patched code, including snippets, scripts and code copied into images.
@@ -72,7 +80,7 @@ Replay checks the target's validated limits and capabilities first. Preserve com
 
 ## 3. System characterization
 
-A system profile describes **context per request at a specified concurrency** for one fixed serving configuration. Record the GPU layout, runtime flags, cache and vision settings. Distinguish declared limits, operator restrictions, historical measurements and current observations. Never probe beyond an operator restriction.
+A system profile describes **context per request at a specified concurrency** for one fixed serving configuration. Record available hardware, accelerator layout where applicable, runtime flags, cache and vision settings when known. Distinguish declared limits, operator restrictions, historical measurements and current observations. Never probe beyond an operator restriction.
 
 Example of declared operating points, in tokens:
 

@@ -1,0 +1,10 @@
+# Synthetic inventory for B. Verify capabilities on the workers at admission.
+workers:
+  - id: worker-a
+    os: linux
+    arch: arm64
+    capabilities: [isolated_execution, enforce_no_swap]
+  - id: worker-b
+    os: linux
+    arch: x86_64
+    capabilities: [isolated_execution, enforce_no_swap]

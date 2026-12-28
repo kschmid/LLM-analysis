@@ -22,7 +22,17 @@ Record exact application, adapter, environment, dataset, image and scorer identi
 
 Before admitting an upgrade, validate a representative job's resolved options, selected IDs, effective limits, endpoint routing and result import. Test a valid zero, a missing verdict and an interrupted attempt. Preserve the last working environment and keep active draws on their original deployment. Passing compatibility checks alone does not establish score comparability across changed protocols.
 
+### Worker compatibility
+
+Resolve constraints from the upstream protocol, harness, task images and verifier for each schedulable unit. Check each constraint where execution occurs. A native x86-64 verifier can run on a compatible worker while the coordinator runs on ARM64. Treat CPU architecture, vendor and instruction set extensions as separate requirements. Enforce an Intel-only restriction only when explicitly required.
+
+Intersect the plan's permitted workers with verified capabilities before reserving resources. Record the selected worker and evidence for the match. If no worker qualifies, report the unmet requirements and leave the unit unscored. Continue independent work. Never silently enable emulation or relax the protocol.
+
+Test the [example plan](../examples/plan.yaml) with both workers, then with only worker-a. Expect worker-b in the first case and an explicit architecture mismatch in the second. Removing the architecture constraint in a synthetic control should make both workers eligible.
+
 ### Enforcing a no-swap policy for benchmark containers
+
+The following example applies to Linux with systemd and Docker. Other backends may enforce the same policy through their own verified mechanisms.
 
 Use a dedicated systemd slice for benchmark containers on a cgroup v2 host. Configure [Docker's default cgroup parent](https://docs.docker.com/reference/cli/dockerd/#default-cgroup-parent) on the benchmark daemon. This applies to every container using that default. Keep unrelated workloads on a separate daemon or scope the policy explicitly.
 

@@ -1,0 +1,10 @@
+# Fictional upstream definition. Only the worker runs the native verifier.
+provider: example-provider
+benchmark: example-native-verifier
+revision: demo-1
+protocol: https://benchmarks.example.invalid/demo-1/protocol
+requirements:
+  worker:
+    os: linux
+    arch: x86_64
+    capabilities: [isolated_execution, enforce_no_swap]
