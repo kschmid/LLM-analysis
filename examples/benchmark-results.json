@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "benchmark": "demo-binary",
+  "aggregation": "successes_over_counted_outcomes",
+  "source": "fallback",
+  "coverage": "partial",
+  "repetitions": [
+    {"id": 1, "correct": 8, "incorrect": 1, "counted_failure": 1, "excluded_error": 0, "score": 0.8},
+    {"id": 2, "correct": 7, "incorrect": 2, "counted_failure": 1, "excluded_error": 0, "score": 0.7},
+    {"id": 3, "correct": 6, "incorrect": 3, "counted_failure": 1, "excluded_error": 0, "score": 0.6},
+    {"id": 4, "correct": 6, "incorrect": 1, "counted_failure": 1, "excluded_error": 2, "score": 0.75}
+  ],
+  "totals": {
+    "requested": 40,
+    "correct": 27,
+    "incorrect": 7,
+    "counted_failure": 4,
+    "excluded_error": 2,
+    "counted_failure_reasons": {"published_timeout": 4},
+    "excluded_error_reasons": {"infrastructure_failure": 2},
+    "denominator": 38,
+    "score": 0.710526
+  },
+  "repetition_statistics": {
+    "n": 4,
+    "mean": 0.7125,
+    "sample_standard_deviation": 0.085391,
+    "confidence_level": 0.95,
+    "interval_method": "student_t_over_independent_repetitions",
+    "confidence_interval": [0.576623, 0.848377]
+  }
+}

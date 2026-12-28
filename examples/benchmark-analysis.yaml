@@ -1,0 +1,11 @@
+# Offline reporting settings, independent of the execution plan.
+aggregation:
+  precedence: official
+  binary_fallback: successes_over_counted_outcomes
+report:
+  outcome_counts: [correct, incorrect, counted_failure, excluded_error]
+  show_exclusion_reasons: true
+  show_repetition_scores: true
+  repetition_statistics: [mean, sample_standard_deviation, confidence_interval]
+  confidence_level: 0.95
+  interval_method: student_t_over_independent_repetitions

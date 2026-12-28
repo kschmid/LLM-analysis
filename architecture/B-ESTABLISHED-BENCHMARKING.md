@@ -371,3 +371,32 @@ Configure read-only adapters per [endpoint profile](../examples/hosted.yaml). Wh
 Use configurable polling and stale-data intervals. Represent unavailable values as `null` with a reason. Preserve measured zeros. Never infer endpoint failure from a missing metric. Monitoring must work without an adapter and must never issue synthetic inference requests, expose credentials or affect scheduling or scoring merely because telemetry is unavailable.
 
 Test a retry without double counting, a paused plan, a blocked job, sparse history, a stale adapter, measured zero throughput and an endpoint without monitoring support.
+
+## 10. Benchmark-specific analysis
+
+### 10.1 Scoring precedence and coverage
+
+**Always use the benchmark's official aggregation method when defined.** Preserve its scoring units, weights, partial credit, denominators, treatment of failures and rules across repetitions. Cite the protocol revision and identify the scorer. If required evidence is missing, report the official score as unavailable unless the protocol permits partial reporting. Never substitute a fallback because an official calculation failed.
+
+For each benchmark, repetition and overall total, account for each requested item and repetition once. Use the accepted verdict after applying section 8. Keep retry attempts in the evidence. Report four mutually exclusive counts for binary outcomes.
+
+| Outcome | Meaning | Binary fallback |
+|---|---|---|
+| `correct` | Completed with a correct answer | Success |
+| `incorrect` | Completed with an incorrect answer | Counted, zero credit |
+| `counted_failure` | Other failure that counts as a loss, such as a timeout scored as failed | Counted, zero credit |
+| `excluded_error` | No valid grade because of an error, such as a failed worker | Excluded |
+
+Break down both failure and error counts by reason. Report pending, cancelled and under-review items separately so all counts reconcile with requested work. A recovered incident adds no item. For nonbinary scoring, retain native outcome categories and show partial credit separately where applicable. Never invent a pass threshold.
+
+Only when no official aggregation exists for a binary benchmark, compute the fallback success rate as `correct / (correct + incorrect + counted_failure)`. Show numerator, denominator, requested count and coverage. Pool counts across repetitions for this total. Mark incomplete coverage explicitly. An empty denominator yields an unavailable score. Keep different benchmarks and incompatible protocols separate.
+
+### 10.2 Repetitions and comparisons
+
+Show each repetition's score and denominator. By default also report the arithmetic mean, sample standard deviation and confidence interval across comparable independent repetition scores. Label these as descriptive statistics alongside the primary score. State the method, confidence level, sample size and exclusions. Use official uncertainty methods where prescribed. With insufficient evidence, report unavailable statistics and explain why. Flag differing coverage and possible selection bias.
+
+The [example settings](../examples/benchmark-analysis.yaml) and [synthetic report](../examples/benchmark-results.json) illustrate a binary benchmark without an official aggregate. The four repetitions have 27 correct answers, 7 incorrect answers, 4 counted timeouts and 2 excluded errors. The pooled score is 27/38 (71.05%). The equally weighted repetition mean is 71.25% because the last repetition has fewer graded items.
+
+Use the [shared comparison rules](LLM-ANALYSIS.md#6-offline-comparison-and-evaluation) for archived runs. Pair compatible items, show gains and losses, and compare changes with observed variation across repetitions. Report timeouts, token and tool limits, elapsed time, token use and cost per solved item where available. Keep matched-subset comparisons separate from official full-benchmark results. Link findings to the underlying attempts.
+
+Test an official weighted score that differs from the fallback, a valid zero after a retry, an empty denominator, unequal coverage and a single repetition with no measurable between-run variation.

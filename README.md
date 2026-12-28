@@ -46,6 +46,8 @@ llm-analysis resume PLAN_ID
 
 ## Evaluating archived measurements
 
+[Benchmark-specific analysis](architecture/B-ESTABLISHED-BENCHMARKING.md#10-benchmark-specific-analysis) preserves official scoring rules. The [report settings](examples/benchmark-analysis.yaml) and [sample results](examples/benchmark-results.json) show how counted failures and excluded errors affect a fallback score.
+
 Apply a [versioned policy](architecture/LLM-ANALYSIS.md#evaluation-policies) to a saved comparison. The [four sample policies](examples/policies) cover implementation updates, quantization, performance optimization and comparisons with alternative models or hosted APIs.
 
 Scripts can use the [exit codes and JSON contract](architecture/LLM-ANALYSIS.md#machine-readable-evaluation-results). Only exit code zero means acceptance. The [example result](examples/evaluation.json) shows a warning for changed token choices alongside improved retrieval accuracy.
