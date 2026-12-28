@@ -277,6 +277,32 @@ Apply the [configured retry budget](../examples/recovery.yaml) to eligible infra
 
 Test crashes during a graceful pause, after grading but before cleanup, and during retry. Verify that explicit pauses survive restart, active work resumes once, immediate cancellation stays terminal and a planned reboot preserves pending jobs.
 
+### 6.4 Single scheduler and filesystem persistence
+
+One scheduler coordinates all workers, endpoints and resource reservations for A and B. It is the sole writer of scheduling state. Clients submit commands to it and workers report progress using stable attempt IDs. Workers may run on other machines without mounting the scheduler's state directory.
+
+Use a durable local [state directory](../examples/storage.yaml) on the scheduler host, separate from the result archive. Hold an exclusive operating-system lock on a dedicated lock file for the scheduler's lifetime. Refuse a second instance before recovery or dispatch. A leftover lock file alone does not establish ownership. Require a filesystem with reliable locking, atomic replacement and durable writes.
+
+```text
+state/
+  scheduler.lock
+  current.json
+  plans/PLAN_ID/
+    plan.json
+    jobs/JOB_ID/
+      job.json
+      attempts/ATTEMPT_ID.json
+```
+
+Keep the resolved plan and job definitions immutable. Give each attempt its own durable record. Serialize state changes through the scheduler. Use a single authoritative snapshot in `current.json` for current plan and job states, operator intent, endpoint ownership, active attempt IDs, retry counts and resource reservations. CSV catalogs are rebuildable views. No database or high-availability service is required.
+
+1. Write referenced records first. For each durable update write a temporary file in the destination directory, flush and sync it, atomically rename it, then sync the directory. Commit related scheduling changes together by replacing the snapshot last. Ignore uncommitted records during recovery until reconciled.
+2. Persist acceptance before acknowledging a submission. Commit each attempt ID and its reservations before sending work. Workers must recognize repeated delivery of the same attempt. If delivery is uncertain, reconcile with the worker before retrying.
+3. Persist evidence before recording completion. Release reservations only after the resources are free. If a durable write fails, stop new dispatch and report the blocker. Never infer that an unreadable snapshot means an empty scheduler.
+4. On restart acquire the lock, load the last committed snapshot and follow section 6.3 before dispatch. Preserve explicit pauses, cancellations and retry budgets. Keep state needed for recovery until archive integrity and cleanup have been verified.
+
+Test simultaneous submissions for one endpoint, a second scheduler, interrupted snapshot replacement, lost dispatch acknowledgements, duplicate worker reports and a full disk. Verify no duplicate execution, double reservation or lost completed grade.
+
 ## 7. Result storage and provenance
 
 ### 7.1 Filesystem archive

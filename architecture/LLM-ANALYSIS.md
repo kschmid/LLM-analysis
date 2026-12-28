@@ -28,7 +28,7 @@ The [B architecture and implementation handover](B-ESTABLISHED-BENCHMARKING.md) 
 
 Keep A and B in one repository. Each must install and run independently with the shared core and its own dependencies, runners and execution environments. The core owns endpoint identities, profiles, protocol and plan formats, scheduling and resource coordination, evidence storage, comparison and reporting. Keep harness-specific execution and scoring inside B. Neither subsystem imports the other's runners.
 
-B trusts the user-declared endpoint profile. It requires no prior measurements from A and performs no automatic capability probes. A must work without installing benchmark harnesses or sandbox services. When both use the same host, coordinate reservations through the same ledger. Test both independent installations and a combined deployment.
+B trusts the user-declared endpoint profile. It requires no prior measurements from A and performs no automatic capability probes. A must work without installing benchmark harnesses or sandbox services. One [scheduler with durable filesystem state](B-ESTABLISHED-BENCHMARKING.md#64-single-scheduler-and-filesystem-persistence) coordinates both subsystems and all their workers, including shared resource reservations. Test both independent installations and a combined deployment.
 
 Sections 3 and 4 specify A. B uses its benchmark's own input selection, limits and scoring. Sections 2, 5 and 6 apply across both. The execution safeguards in section 7 remain requirements while B's detailed design is developed.
 

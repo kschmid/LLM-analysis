@@ -1,4 +1,6 @@
 # Synthetic scheduler paths relative to the configured storage root.
+# Local to the single scheduler. Workers report updates to the scheduler.
+scheduler_state: state
 archive: archive
 catalog: results.csv
 derived: analysis
