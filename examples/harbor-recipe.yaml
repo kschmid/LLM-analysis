@@ -1,0 +1,18 @@
+# Copy to a private directory. Use a Linux worker with a separate Harbor venv.
+definition:
+  provider: harbor
+  benchmark: local-harbor-smoke
+  revision: test-1
+  protocol: synthetic-oracle
+environment:
+  revision: test-1
+  network: {agent: benchmark_required, verifier: benchmark_required}
+venv: harbor
+platform: linux/amd64
+source:
+  directory: tasks
+harbor:
+  local_protocol: Synthetic task using the upstream reference agent for verification
+  agent: oracle
+  # Infrastructure dependency observed for restricted tasks in Harbor 0.31.0.
+  network_probe: alpine:3.23.4@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11

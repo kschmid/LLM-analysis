@@ -49,6 +49,7 @@ class Sample(Schema):
     managed: Amount = Field(default_factory=zero)
     stale: bool = False
     pressure: bool = False
+    qualified: list[str] = Field(default_factory=list)
     images: dict[str, list[str]] = Field(default_factory=dict)  # platform -> immutable references
 
 

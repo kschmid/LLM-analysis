@@ -177,7 +177,14 @@ class Scheduler:
             images: dict[str, list[str]] = {}
             for image in spec.protocols[job.benchmark].artifacts.images:
                 images.setdefault(image.platform, []).append(image.reference)
-            idle = {key: Sample(used=zero(), images=images) for key in self.workspace.workers}
+            idle = {
+                key: Sample(
+                    used=zero(),
+                    images=images,
+                    qualified=[v[0].sha256 for v in self.workspace.prepared.values()],
+                )
+                for key in self.workspace.workers
+            }
             possible, reasons = placements(
                 self.workspace, spec, job, self.snapshot.history, [], idle, self.datasets
             )

@@ -40,7 +40,7 @@ def runtime() -> Runtime:
 
     from importlib.util import find_spec
 
-    packages = ["pydantic", "PyYAML", "psutil", "httpx"]
+    packages = ["pydantic", "PyYAML", "psutil", "httpx", "tomli-w", "h11", "dockerfile-parse"]
     if find_spec("tokenizers"):
         packages.append("tokenizers")
     return Runtime(

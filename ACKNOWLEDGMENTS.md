@@ -31,6 +31,8 @@ The [package metadata](pyproject.toml) declares supported versions. The [lock fi
 | [typing-inspection](https://github.com/pydantic/typing-inspection) | 0.4.5 | MIT | Annotation inspection |
 | [HTTPX](https://github.com/encode/httpx) | 0.29.0 | BSD-3-Clause | Asynchronous requests and streaming |
 | [httpcore](https://github.com/encode/httpcore) | 1.0.9 | BSD-3-Clause | HTTP transport |
+| [Tomli-W](https://github.com/hukkin/tomli-w) | 1.2.0 | MIT | Write the verified trial copy of a task configuration |
+| [dockerfile-parse](https://github.com/containerbuildsystem/dockerfile-parse) | 2.0.1 | BSD-3-Clause | Read Dockerfile build stages and parent images |
 | [h11](https://github.com/python-hyper/h11) | 0.16.0 | MIT | HTTP protocol |
 | [AnyIO](https://github.com/agronholm/anyio) | 4.16.0 | MIT | Asynchronous I/O |
 | [certifi](https://github.com/certifi/python-certifi) | 2026.11.20 | MPL-2.0 | Certificate bundle |
@@ -46,7 +48,9 @@ The optional tokenizer distribution brings its own dependencies as recorded in `
 
 ## Established benchmarking
 
-These independent projects informed earlier experiments and the planned benchmark integrations.
+These independent projects informed the benchmark integrations. They run outside the LLM Analysis Python environment. No installed application files are changed.
+
+The [preparation adapters](src/llm_analysis/bench) use the public task model, verifier environment resolution, application CLI and content-addressed image builder from [Harbor 0.31.0](https://github.com/harbor-framework/harbor/tree/v0.31.0/src/harbor). Relevant interfaces include `models/task/task.py`, `models/task/verifier_mode.py`, `cli/jobs.py`, `models/job/config.py`, `trial/network_policy.py`, `publisher/packager.py` and `environments/docker/utils.py`. The read-only compatibility probe checks the two backend constants `_EGRESS_CONTROL_KERNEL_PROBE_IMAGE` and `_EGRESS_CONTROL_SIDECAR_DOCKER_NAME`. Failure to identify the installed dependencies blocks restricted tasks. The restricted-network example identifies the kernel probe image from that release's `environments/docker/docker.py`. [EvalScope 1.16.0](https://github.com/modelscope/evalscope/tree/v1.16.0/evalscope) supplies `TaskConfig`, `api/registry.py` and the registered data adapter methods. Its own code defines prompts, sample selection and metrics. The project calls those interfaces in separate Python processes, with no imported framework source in this repository.
 
 - [EvalScope](https://github.com/modelscope/evalscope) provides benchmark adapters and evaluation protocols.
 - [Harbor](https://github.com/harbor-framework/harbor) provides task orchestration, agent execution and verification for benchmarks including [Terminal-Bench](https://github.com/harbor-framework/terminal-bench).

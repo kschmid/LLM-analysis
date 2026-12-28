@@ -1,0 +1,48 @@
+# Preparing established benchmarks
+
+Initialize each benchmark on a compatible Linux worker. Start with a separate Python environment for each external application. Keep the application, dataset and recipe outside the LLM Analysis checkout or in its ignored `local/` directory. The trusted worker needs `unshare -Urn` and `ip`. Containers use a dedicated local Docker Engine with systemd on cgroup v2, Compose v2 and Buildx. See the [host policy](../architecture/B-ESTABLISHED-BENCHMARKING.md#enforcing-a-no-swap-policy-for-benchmark-containers). Initialization never changes the daemon, kernel or systemd configuration.
+
+## Synthetic example
+
+The example uses a new question in GPQA format. It exercises the real adapter without accessing a benchmark or model service. These are the versions used in the isolated integration test. The adapter checks capabilities and records the installation. Use `required_version` only where a benchmark mandates an exact release.
+
+```sh
+mkdir -p local/questions
+cp examples/evalscope-recipe.yaml local/recipe.yaml
+uv venv local/evalscope
+uv pip install --python local/evalscope/bin/python 'evalscope==1.16.0' openai httpx
+cat > local/questions/train.jsonl <<'EOF'
+{"Question":"Which weekday follows Monday?","Correct Answer":"Tuesday","Incorrect Answer 1":"Saturday","Incorrect Answer 2":"Wednesday","Incorrect Answer 3":"Sunday"}
+EOF
+llm-analysis validate recipe local/recipe.yaml
+llm-analysis --root local init local/recipe.yaml --output local/choice.json
+llm-analysis --root local init local/recipe.yaml --output local/choice.json --apply
+llm-analysis validate prepared local/choice.json
+```
+
+Use `linux/arm64` on native ARM Linux. Each recipe names a single platform. The preview uses a disposable directory and local application processes in an isolated network namespace. It lists additional downloads or builds and gives sizes when measurable. Unknown remote sizes are reported as null. Image sizes before layer sharing are upper bounds for the unique images. Allow space for the source, temporary copies, application cache and the packed snapshot. Use `--storage` and `--resources` to select the worker policies. Without a resource policy, initialization reserves ten percent of disk capacity. The preview estimates peak dataset staging and reports Docker availability separately. External download and build sizes depend on the provider. A null estimate gives no guarantee of sufficient disk space.
+
+`--apply` permits initialization downloads, local builds, new image aliases and creation of a manifest. A second invocation verifies existing artifacts and fills missing content using locked identities. Changed inputs require a new `--output`. Retain the previous virtual environment, lock and images. A digest alone cannot restore a deleted private build. A deleted dataset can be restored from an identical source.
+
+Use the lock and virtual environment in the installation. Paths are relative to the declaring file. Configuration and credentials for the model belong in the endpoint profile. Do not copy secrets into recipes, task directories or native overrides.
+
+```yaml
+inventory: workers.yaml
+endpoints: [profile.yaml]
+prepared:
+  - {lock: choice.json, venv: evalscope}
+```
+
+## Native selection and environments
+
+- **EvalScope** resolves the registered adapter with an explicit local dataset. All available native subsets form one schedulable unit named `all`. Supply `subsets` for an exact list, or use `split_subsets: true` for independently reportable subsets. The lock contains exact sample IDs and a fingerprint of each rendered example, including choices, answers and metadata. Item offsets and limits cannot stand in for unavailable selection. Preserve the whole dataset when native aggregation spans subsets. Sandbox-dependent entries require additional preparation.
+- **Harbor** uses the [recipe example](../examples/harbor-recipe.yaml) and an environment installed with `uv pip install --python local/harbor/bin/python 'harbor==0.31.0'`. Create the venv first. Every local task directory supplies the upstream `task.toml`, environment and verification files. The reference agent (`oracle`) is a local compatibility check. For a model deployment select `terminus-2`. Use `source: {harbor: org/name@revision}` for a released Hub export and `harbor: {official: org/name@revision}` for its published configuration. The adapter downloads by the digest resolved with the official configuration and checks all task IDs against the release roster. A local copy cannot claim that official binding. Use the same exact revision in both places. The official configuration is requested with `--official-config --print-config`. Missing settings, custom agent or item filters outside the supported interface stop initialization. A local protocol requires an explicit source description.
+- **Both** accept a supplied directory or `source: {url: https://example.invalid/snapshot.tar, sha256: …, folder: tasks}`. Use a complete regular-file tree. Linked, special or ambiguous files are rejected. The dataset cache stores one normalized tar per SHA-256, with paths, contents and executability preserved. Configuration fields identify the benchmark, revision and protocol. Document additions and deviations in `changes`. `llm-analysis schema recipe` describes the public inputs.
+
+Harbor resolves each agent and verifier separately, including the inherited application defaults. Use `benchmark_required` for each role of the published Terminal-Bench and SWE-rebench protocols described in [section 5](../architecture/B-ESTABLISHED-BENCHMARKING.md#published-network-conditions). The adapter rejects conflicting offline declarations. It cannot verify a private dependency mirror without an integration for that repository.
+
+The installed application selects its own network-helper image when required. The isolated compatibility probe reads the installed Docker backend’s helper identifiers. Use `network_probe` to require a specific digest. Unknown helper bindings block initialization. The image manager calls the local Docker CLI to inspect native platform and image IDs and uses Buildx for local Dockerfiles. The manifest contains build inputs, parent identities and immutable local aliases. Only a disposable task copy receives local image bindings. Dynamic Compose settings, shared storage, external paths, unverified accelerators and multi-step tasks without an exact mapping are rejected.
+
+## Verification boundaries
+
+`validate prepared` checks structure and the manifest checksum without starting the provider. Run `init` again on the worker to check installed packages, interpreter, dataset, native defaults, item mapping and image presence. The `ready` field in its output describes the prepared inputs. Before dispatch the scheduler separately requires a worker to confirm compatibility with this manifest. A lock establishes the initial environment. A public agent or verifier can still download changing content. Keep those observations separate in comparisons. No image bytes, local environment paths or machine profiles need to be committed to Git.

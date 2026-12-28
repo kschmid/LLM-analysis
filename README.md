@@ -2,7 +2,7 @@
 
 LLM Analysis is designed to compare language model deployments across machines, engine versions, quantizations and hosted APIs. A saved measurement should let you reassess a result even after the original endpoint goes offline.
 
-**Version 0.2.0** includes the shared scheduler, filesystem archives and [base measurements](docs/measurements.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. Framework integrations, remote workers and offline reports are separate implementation phases.
+**Version 0.3.0** includes the shared scheduler, filesystem archives and [base measurements](docs/measurements.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. Native execution, remote workers and offline reports follow separately.
 
 ## Run the offline example
 

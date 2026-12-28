@@ -91,7 +91,13 @@ def placements(
         failure = incompatible(worker, job)
         if failure is None:
             images = samples[worker.id].images
-            for image in artifacts.images:
+            selected = artifacts.images
+            if job.benchmark in workspace.prepared:
+                frozen = workspace.prepared[job.benchmark][0]
+                if frozen.sha256 not in samples[worker.id].qualified:
+                    failure = "unverified_installation/" + job.benchmark
+                selected = frozen.manifest.refs(job.task)
+            for image in selected:
                 if not compatible_platform(worker, image.platform):
                     failure = f"image_platform/{image.platform}"
                     break
@@ -168,7 +174,10 @@ def preview(
     claims: list[Reservation],
     active_plan: str | None = None,
 ) -> Preview:
-    idle = {key: Sample(used=zero(), images=samples[key].images) for key in workspace.workers}
+    idle = {
+        key: Sample(used=zero(), images=samples[key].images, qualified=samples[key].qualified)
+        for key in workspace.workers
+    }
     entries = []
     reused = {}
     problems = []
@@ -213,6 +222,7 @@ def preview(
                     marker in entry["reason"]
                     for marker in (
                         "missing_image/",
+                        "unverified_installation/",
                         "missing_or_corrupt_dataset/",
                         "review_required/",
                         "No fallback",

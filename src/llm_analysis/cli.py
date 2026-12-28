@@ -13,7 +13,8 @@ from .application import application, executor_id
 from .base.corpus import generate, preserve
 from .base.replay import update_profile
 from .base.settings import MeasurementProfile
-from .config import Plan, Schema, Storage
+from .bench.prepare import initialize
+from .config import Plan, Resources, Schema, Storage
 from .execution import simulated_usage
 from .files import Conflict, CoreError, Invalid, load_config
 from .generation import RequestWindow
@@ -63,6 +64,13 @@ def parser() -> argparse.ArgumentParser:
     v = commands.add_parser("validate", help="validate a configuration without executing it")
     v.add_argument("kind", choices=CONTRACTS)
     v.add_argument("path", type=Path)
+    init = commands.add_parser("init", help="preview or initialize an external benchmark")
+    init.add_argument("recipe", type=Path)
+    init.add_argument("--output", type=Path, required=True)
+    init.add_argument("--apply", action="store_true")
+    init.add_argument("--storage", type=Path)
+    init.add_argument("--resources", type=Path)
+    init.add_argument("--json", action="store_true")
     corpus = commands.add_parser("corpus", help="materialize a frozen standard corpus")
     corpus.add_argument("profile", type=Path)
     corpus.add_argument("--store", required=True, type=Path)
@@ -241,6 +249,23 @@ async def run(args: argparse.Namespace) -> int:
         else:
             load_config(args.path, CONTRACTS[args.kind])
         print(f"Valid {args.kind}")
+    elif action == "init":
+        layout = storage_at(args.root)
+        options = load_config(args.storage, Storage) if args.storage else (layout or Storage())
+        if layout and options != layout:
+            raise Invalid("Storage layout differs from existing installation")
+        _json(
+            initialize(
+                args.recipe,
+                args.output,
+                args.root,
+                options,
+                apply=args.apply,
+                headroom=load_config(args.resources, Resources).headroom.disk_percent
+                if args.resources
+                else 10,
+            )
+        )
     elif action == "verify":
         manifest = verify(args.directory)
         print(f"Verified {manifest.run_id}  {len(manifest.files)} files")

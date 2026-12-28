@@ -1,7 +1,7 @@
 """Resolve installation files relative to the file that references them."""
 
 import platform
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
 
@@ -9,6 +9,8 @@ from pydantic import Field
 
 from .base.corpus import Corpus, generate
 from .base.settings import BASE, VERSION, MeasurementProfile
+from .bench.models import Binding, Locked, Recipe
+from .bench.prepare import prepared, suite
 from .config import (
     Definition,
     EndpointProfile,
@@ -46,6 +48,7 @@ class Installation(Versioned):
     reasoning_effort: Name | None = None
     fixtures: Text | None = None
     suites: list[Text] = Field(default_factory=list)
+    prepared: list[Binding] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,8 @@ class Workspace:
     measurements: MeasurementProfile | None = None
     replay: Replay | None = None
 
+    prepared: dict[str, tuple[Locked, Path]] = field(default_factory=dict)
+
     def profile(self, name: str) -> EndpointProfile:
         if name not in self.endpoints:
             raise Invalid(f"Unknown endpoint {name}")
@@ -73,6 +78,11 @@ class Workspace:
     def network(self, name: str) -> dict:
         env = self.environments.benchmarks[name]
         data = env.model_dump()
+        if name in self.prepared:
+            data["initialization"] = {
+                "sha256": self.prepared[name][0].sha256,
+                "adapter": self.prepared[name][0].manifest.adapter,
+            }
         if env.verifier_mirror:
             data["mirror"] = self.environments.mirrors[env.verifier_mirror].model_dump()
         return data
@@ -123,6 +133,21 @@ def load_workspace(path: Path) -> Workspace:
     measurements = (
         load_config(root / config.measurements, MeasurementProfile) if config.measurements else None
     )
+    native = {}
+    for binding in config.prepared:
+        saved, venv = prepared(root, binding)
+        recipe = saved.manifest.recipe
+        key = recipe.definition.benchmark
+        if key in definitions or key in suites or key in native:
+            raise Invalid(f"Duplicate native benchmark {key}")
+        if key in environments.benchmarks and environments.benchmarks[key] != recipe.environment:
+            raise Invalid(f"Network policy differs from the prepared environment for {key}")
+        if config.fixtures:
+            raise Invalid("Native providers and fixtures need distinct installations")
+        native[key] = (saved, venv)
+        definitions[key] = recipe.definition
+        suites[key] = suite(saved)
+        environments.benchmarks[key] = recipe.environment
     if config.replay and not measurements:
         raise Invalid("A replay requires a measurement profile")
     if measurements:
@@ -223,12 +248,15 @@ def load_workspace(path: Path) -> Workspace:
         fixtures,
         measurements,
         config.replay,
+        native,
     )
 
 
 # These names are also accepted by the machine-readable schema command.
 SCHEMAS: dict[str, type[Schema]] = {
     "installation": Installation,
+    "recipe": Recipe,
+    "prepared": Locked,
     "measurement-profile": MeasurementProfile,
     "endpoint": EndpointProfile,
     "inventory": Inventory,

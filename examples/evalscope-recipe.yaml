@@ -1,0 +1,15 @@
+# Supply a local synthetic dataset in GPQA format and an isolated EvalScope venv.
+definition:
+  provider: evalscope
+  benchmark: local-choice-smoke
+  revision: test-1
+  protocol: synthetic-multiple-choice
+environment:
+  revision: test-1
+  network: {runner: offline}
+venv: evalscope
+platform: linux/amd64
+source:
+  directory: questions
+evalscope:
+  dataset: gpqa_diamond
