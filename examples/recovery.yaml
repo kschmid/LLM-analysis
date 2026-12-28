@@ -1,4 +1,4 @@
-# Synthetic scheduler configuration. The retry budget is illustrative.
+# Synthetic scheduler configuration. The default retry budget applies only to eligible failures.
 pause_mode: graceful
 cancel_mode: graceful
 on_restart:

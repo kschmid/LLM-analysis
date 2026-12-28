@@ -154,11 +154,11 @@ Use vCPUs, MiB of RAM and MiB of disk. Fractional CPU reservations allow multipl
 
 ### 4.2 Sizing a reservation
 
-Apply the following rules independently to each component and resource. Let `L` be the applicable limit, `P` a reliable measured peak and `f` the configurable `measurement_factor`, defaulting to **1.3**.
+Apply the following rules independently to each component and resource. Let `L` be the applicable explicit maximum (the tightest binding limit), `P` a reliable measured peak and `f` the configurable `measurement_factor`, defaulting to **1.3**.
 
 | Evidence | Reservation |
 |---|---|
-| Limit only | Full limit `L` |
+| Limit with no calibrated target yet | Full limit `L` |
 | Limit and reliable peak | `min(L, f × P)` |
 | Reliable peak only | `f × P` |
 | Neither | Configured fallback for the component, or block admission if missing |
@@ -171,7 +171,7 @@ For example, a sandbox with a 4 vCPU limit and a reliable 2 vCPU peak reserves 2
 
 The [worker inventory](../examples/workers.yaml) references a separate [scheduler policy](../examples/resources.yaml). Configure CPU and RAM headroom per host and disk headroom per filesystem as a percentage of total capacity. Apply each reserve once across all plans sharing that resource. Validate nonnegative headroom below capacity and a finite multiplier of at least 1.
 
-Before dispatch, atomically check existing reservations plus new demand against usable capacity after headroom. Also check live availability, external load and pressure. Avoid counting the same consumption twice. Deduct existing image and evidence storage from disk availability and reserve incremental writes and temporary build space. Hold starts when required telemetry is stale or pressure threatens headroom. Report permanent capacity mismatches separately from temporary contention.
+Before dispatch, atomically check existing reservations plus new demand against usable capacity after headroom. Postpone the job if projected free CPU, RAM or disk would fall below its configured reserve. Recheck before every start, including retries. A per-task cap never waives host headroom. Also check live availability, external load and pressure. Avoid counting the same consumption twice. Deduct existing image and evidence storage from disk availability and reserve incremental writes and temporary build space. Hold starts when required telemetry is stale or pressure threatens headroom. Report permanent capacity mismatches separately from temporary contention.
 
 For example, worker-b has 12 vCPUs. After 1.5 vCPUs of headroom and 0.5 for one runner, 10 remain. Three jobs needing 2.6 vCPUs each fit the CPU budget. Adding a 0.75 vCPU sidecar to each raises demand to 10.05, so only two fit. RAM, disk, endpoint capacity and plan parallelism can further reduce admission.
 
@@ -179,9 +179,9 @@ For example, worker-b has 12 vCPUs. After 1.5 vCPUs of headroom and 0.5 for one 
 
 Collect per-phase CPU usage over recorded sampling intervals, CPU throttling, peak resident memory and total memory charged to the sandbox, swap, OOM events, peak disk occupancy and I/O pressure. Include child processes and auxiliary services. Retain the effective limits, reservations, observed peaks and reason for each sizing decision.
 
-Use the highest valid peak across comparable completed attempts. Match task revision, execution environment, worker class, phase and concurrency. Measure short CPU bursts and concurrent demand across components. A whole-run average or a single idle sample cannot justify a reduction. Treat sparse or incomplete evidence as uncalibrated.
+Pool observations for the same task and revision across all inference endpoints. Endpoint, model and engine changes alone do not reset task resource calibration. Track each component, phase and resource separately. Use the highest valid peak once at least three executions have completed with reliable measurements by default. Configure this threshold with `minimum_completed_runs`. Completion here means a valid execution, including a valid zero score. Until then reserve the explicit maximum if present, otherwise the conservative fallback. Reset affected calibration when the task revision or a resource-relevant execution setting changes. Measure short CPU bursts and concurrent demand across components. A whole-run average or a single idle sample cannot justify a reduction. Treat sparse or incomplete evidence as uncalibrated.
 
-After OOM, swap use or resource throttling, flag the affected resource and suspend reductions until reviewed and revalidated. Reserve the full limit where known. Otherwise require a reviewed conservative estimate. Never increase a published limit automatically. Reconcile reservations on restart and release them only when their resources are free.
+After OOM, swap use or resource throttling, flag the affected resource, reset its calibration and suspend reductions until revalidated. Reserve the full limit where known. Otherwise require a reviewed conservative estimate. Never increase a published limit automatically. Reconcile reservations on restart and release them only when their resources are free.
 
 Test cold starts, capped estimates, unbounded sidecars, a larger verifier, simultaneous submissions on a shared worker, exhausted headroom and recovery after a pressure event.
 
@@ -271,9 +271,9 @@ Before accepting new work, reconcile the durable state with live workers, owned 
 - **Active when interrupted** — automatically resume outstanding jobs after reconciliation and validation. Preserve the original ordering and concurrency rules.
 - **Cancelling, cancelled or completed** — finish outstanding cancellation and cleanup, then keep the terminal outcome. Never resubmit cancelled or completed work automatically.
 
-Resume at the smallest independently recoverable unit. Use a checkpoint only if the harness supports it and its identity and protocol match. Otherwise create a fresh attempt under the same job and repetition once the old attempt is confirmed stopped. For example, a saved agent transcript alone cannot restore a sandbox. Never count two attempts as independent repetitions.
+Resume at the smallest independently recoverable unit. Use a checkpoint only if the harness supports it and its identity and protocol match. Otherwise automatically restart interrupted, ungraded work under the same job and repetition once the old attempt is confirmed stopped, provided the protocol, execution phase, operator intent and retry budget permit it. For example, a saved agent transcript alone cannot restore a sandbox. Never count two attempts as independent repetitions.
 
-Apply the [configured retry budget](../examples/recovery.yaml) to eligible infrastructure failures and endpoint interruptions across restarts. Record every retry reason. Respect protocol limits, including published timeouts. Never retry a valid model failure automatically. When retries are exhausted, preserve the incomplete outcome and expose it in status.
+Apply the [configured retry budget](../examples/recovery.yaml) to eligible infrastructure failures and endpoint interruptions across restarts. Default to two automatic retries per job in addition to the initial attempt. A stricter benchmark rule takes precedence. Record every retry reason. Respect protocol limits, including published timeouts. Never retry a valid model failure automatically. When retries are exhausted, preserve the incomplete outcome and expose it in status.
 
 Test crashes during a graceful pause, after grading but before cleanup, and during retry. Verify that explicit pauses survive restart, active work resumes once, immediate cancellation stays terminal and a planned reboot preserves pending jobs.
 
@@ -344,6 +344,8 @@ Use the [storage policy](../examples/storage.yaml) and [example artifact referen
 - **Datasets** — keep one immutable copy per content checksum in shared storage, subject to redistribution and access restrictions. Reference a file checksum or a checksummed manifest for a multi-file snapshot. Keep the revision and retrieval source.
 - **Container images** — use the runtime's existing layer store. Record platform and immutable registry digest or local image ID, plus build provenance for local images. Never copy images into run directories. Disable automatic image exports. An operator may explicitly preserve selected hard-to-recover images once in shared storage after checking additional disk requirements.
 - **Availability** — verify references before replay. If an image is missing, report its identity and block the affected replay until initialization restores and verifies it. Never silently substitute a newer tag. A local image ID alone cannot retrieve an image from a registry. Missing execution artifacts do not invalidate existing grades or prevent analysis supported by the archived evidence.
+
+Retain measurements and evidence indefinitely by default. Automatically clean up only disposable execution artifacts. Report disk usage and preview the space recoverable and references affected before explicit removal of datasets, images or archived results. Never remove dependencies of active or paused plans. Recheck references at deletion time. If space is insufficient, postpone new work and report the blocker.
 
 Test transfer to a machine without Docker, catalog reconstruction, corrupted evidence, an unavailable image and two runs sharing a dataset and image without additional artifact copies.
 

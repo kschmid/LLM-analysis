@@ -11,3 +11,7 @@ images:
   store: runtime
   export: disabled
   on_missing: report_and_block_replay
+retention:
+  measurements: indefinite
+  evidence: indefinite
+  cleanup: disposable_only

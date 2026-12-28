@@ -4,6 +4,8 @@ headroom:
   memory_mib: 3072
   disk_percent: 12
 measurement_factor: 1.3
+# Count valid runs of the same task across endpoints.
+minimum_completed_runs: 3
 
 # Estimates for missing requirements, per component and per resource.
 fallbacks:

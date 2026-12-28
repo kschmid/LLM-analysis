@@ -38,9 +38,17 @@ Behavioural consistency is a comparison of observed answers and actions. Operati
 
 The shared core, planner, API client and offline analysis must run on CPU-only x86-64 and ARM64 systems. Keep them independent of CPU vendor, GPU hardware, inference engine, operating-system-specific services, hypervisor and container runtime. Isolate platform-specific functions in optional adapters. Support a single host and deployments where the coordinator, workers and inference endpoints run on different machines or architectures.
 
-Configure endpoints, paths, credentials by reference, resource budgets and worker capabilities outside the code. Ship only synthetic examples. Allow hardware details to be unknown for hosted APIs. Require a capability only on the component that uses it. See [worker selection](B-ESTABLISHED-BENCHMARKING.md#worker-compatibility).
+Configure endpoints, paths, credentials, resource budgets and worker capabilities outside the code. Ship only synthetic examples. Allow hardware details to be unknown for hosted APIs. Require a capability only on the component that uses it. See [worker selection](B-ESTABLISHED-BENCHMARKING.md#worker-compatibility).
 
 Test planning, API measurement against a mock endpoint and offline comparison on both CPU architectures without GPU or sandbox dependencies. Replay the same saved evidence on both and verify identical eligibility decisions, comparison coverage and verdicts.
+
+### Installation and configuration
+
+Support installation through `pip` or `uv` with optional dependencies for A, B and each supported framework. Allow incremental initialization for selected benchmarks or all configured benchmarks. Check installed dependencies, filesystem permissions, space, worker compatibility and required local artifacts. Report missing prerequisites before execution. Keep upgrades explicit. Readiness checks in B rely on declared endpoint capabilities.
+
+Resolve supported settings in increasing precedence from built-in defaults through installation settings, benchmark and endpoint profiles, plan settings and explicit command-line options. Each layer may override only settings it supports. Reject conflicts with published conditions and administrative resource restrictions. Record resolved non-secret settings and their sources.
+
+The installation machine or VM is the trust boundary. Local profiles may contain an inline `api_key` or refer to an environment variable. No separate secret service is required. Keep private profiles under `local/` outside tracked examples. Exclude credentials from Git, archived configuration, status and logs. Review any new example before explicitly adding it to the repository's [ignore exceptions](../.gitignore).
 
 ### Mandatory attribution for reused code
 
@@ -221,4 +229,6 @@ Suggested delivery order and acceptance criteria:
 5. **Integration.** Rehearse parallel dispatch, interrupted attempts and recovery against isolated endpoints before migrating live workloads. Keep historical results readable.
 6. **Concurrent numerical validation.** Replay a matching control and inject a probability change confined to one slot after a peer exits. Require detection even with unchanged top choices. Reject serialized execution as evidence of batching. Verify that a complete incremental qualification can finish without scheduling GPQA.
 
-**Open decisions** include exact corpus size and seed, search resolution and retry limits, repetition counts, probability-depth default, statistical calibration for quantization, API adapters, A-specific payload formats and remaining CLI spelling.
+Run unit and integration tests with synthetic endpoints and tasks by default. Include framework compatibility, cancellation, crashes during dispatch and grading, recovery, resource exhaustion, archive transfer and offline analysis. Real endpoints require an explicit test selection.
+
+**Open decisions** include exact corpus size and seed, capacity search resolution and probe retry limits, repetition counts, probability-depth default, statistical calibration for quantization, API adapters, A-specific payload formats and remaining CLI spelling.

@@ -13,6 +13,10 @@ LLM Analysis is designed to compare language model deployments across machines, 
 
 Both subsystems share measurement records and offline comparison. Comparisons use only compatible points actually measured on both sides. Reports explain what was excluded and why.
 
+## Local configuration
+
+The machine or VM is the trust boundary. Keep private profiles in the Git-ignored `local/` directory. They may contain API keys directly or use environment variables. Copy a synthetic example there before adapting it. Git ignore rules cannot protect edits to tracked examples. See [installation and configuration](architecture/LLM-ANALYSIS.md#installation-and-configuration).
+
 ## Example configurations
 
 These synthetic YAML files illustrate the proposed configuration format. The domains are placeholders and the benchmarks are fictional. No live service or local installation is required to read the examples.
