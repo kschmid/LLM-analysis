@@ -1,0 +1,8 @@
+# Synthetic endpoint using the existing request interface without monitoring.
+id: demo-basic
+endpoint:
+  base_url: https://basic.example.invalid/v1
+  model: example-text
+  credential_env: EXAMPLE_BASIC_API_KEY
+operating_points:
+  - {parallelism: 1, context: 32768}

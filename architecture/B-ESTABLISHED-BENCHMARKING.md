@@ -410,3 +410,18 @@ The [example settings](../examples/benchmark-analysis.yaml) and [synthetic repor
 Use the [shared comparison rules](LLM-ANALYSIS.md#6-offline-comparison-and-evaluation) for archived runs. Pair compatible items, show gains and losses, and compare changes with observed variation across repetitions. Report timeouts, token and tool limits, elapsed time, token use and cost per solved item where available. Keep matched-subset comparisons separate from official full-benchmark results. Link findings to the underlying attempts.
 
 Test an official weighted score that differs from the fallback, a valid zero after a retry, an empty denominator, unequal coverage and a single repetition with no measurable between-run variation.
+
+## 11. Extensibility
+
+Keep framework execution, benchmark-specific behavior, worker selection and monitoring separate. Document the inputs, outputs, dependencies and limitations of each integration in use. Introduce an adapter or extend its interface only when the project's own implementation uses that capability. Defer plugin discovery, general-purpose extension APIs and standalone script contracts until a concrete use case requires them.
+
+| Change | Preferred approach | When the existing approach falls short |
+|---|---|---|
+| Another benchmark in a supported framework | Reference its upstream definition and supply missing settings in configuration. | Add focused code for requirements such as task selection, grading or evidence import. Test it against the upstream protocol. |
+| Another framework | Use an adapter if its execution, resource, recovery and scoring assumptions fit the existing design. | Document the incompatibility and review the specific requirement before changing shared interfaces. |
+| Another worker | Add a suitably provisioned x86-64 or ARM64 machine to the inventory. | Report incompatible tasks and missing resources. Preserve architecture and vendor restrictions without requiring ports or emulation. |
+| Another monitoring source | Reuse an existing read-only integration, or add an adapter for metrics the project actually collects. | Leave unsupported metrics unavailable. Core status and execution must work without the adapter. |
+
+The [text task](../examples/text-benchmark.yaml) and [native verifier](../examples/benchmark.yaml) share one fictional provider. The [worker inventory](../examples/workers.yaml) supports both architectures. Test that the native verifier runs only on worker-b and that both workers remain eligible for text tasks. The [minimal endpoint](../examples/minimal-endpoint.yaml) omits monitoring entirely. Compare its status with the [monitored endpoint](../examples/hosted.yaml) without requiring a placeholder integration.
+
+For each new integration, verify the specific behavior it introduces and preserve the common plan, archive, attribution and failure rules. Where the application cannot reproduce required conditions, explain the limitation during validation.
