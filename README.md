@@ -19,6 +19,7 @@ These synthetic YAML files illustrate the proposed configuration format. The dom
 
 - **A** · The [hosted endpoint profile](examples/hosted.yaml) declares 65,536 tokens for one request and 16,384 per request at six concurrent requests. A CPU-only client can probe these boundaries.
 - **B** · Start with [one task](examples/single-task.yaml) or a [mixed plan](examples/plan.yaml) that repeats a whole benchmark twice and two selected tasks four times each. The scheduler uses a separate [worker inventory](examples/workers.yaml). Only worker-b meets the [native verifier requirements](examples/benchmark.yaml). Either worker can run the [text tasks](examples/text-benchmark.yaml).
+- **Scheduler** · The [resource policy](examples/resources.yaml) sets headroom, a configurable multiplier for measured peaks and fallback estimates. The [reservation rules](architecture/B-ESTABLISHED-BENCHMARKING.md#4-resource-management) apply across plans sharing a worker.
 
 The examples assume both definitions are registered under their `benchmark` names and the endpoint profile under `demo-hosted`. Preview the [execution plan](architecture/B-ESTABLISHED-BENCHMARKING.md#3-execution-planning) first. Add `--apply` to submit and `--wait` to block until completion.
 

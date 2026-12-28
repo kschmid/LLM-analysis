@@ -129,3 +129,46 @@ The scheduler coordinates CPU, RAM, disk, file access and other shared reservati
 Before dispatch on startup, reconcile persisted jobs, reservations, live processes and owned containers. Verify and preserve evidence before cleanup. Reattach to surviving work where supported. Resume from a verified checkpoint when the protocol permits, otherwise start a fresh attempt for eligible interrupted work. Prevent duplicate execution and retain endpoint ownership through recovery and cleanup.
 
 Bound automatic retries to eligible infrastructure failures. Respect published limits and preserve valid benchmark failures. Record why each retry occurred. Keep native scoring with the runner. Analysis and visualization consume saved results independently of submission, scheduling and completion. Define their interfaces later from concrete use cases.
+
+## 4. Resource management
+
+### 4.1 Requirements and reservations
+
+Read task requirements from the resolved protocol, harness, sandbox and service definitions. Record the source of each value and distinguish mandatory minimums, enforced limits, provider defaults and local estimates. Preserve published conditions and runtime limits. Reservations determine how much work the scheduler admits.
+
+Account for fixed runner costs once per running instance and incremental costs for every concurrent job. Include preprocessing, grading, agent and verifier environments, sidecars and infrastructure helpers. Sum components that can overlap. For mutually exclusive phases reserve the larger total for each resource, including any services that persist across phases. Include setup and teardown overlap where applicable.
+
+Use vCPUs, MiB of RAM and MiB of disk. Fractional CPU reservations allow multiple waiting API requests to share a processor. Thread counts alone do not measure CPU demand. Track exclusive devices, files and endpoint access separately.
+
+### 4.2 Sizing a reservation
+
+Apply the following rules independently to each component and resource. Let `L` be the applicable limit, `P` a reliable measured peak and `f` the configurable `measurement_factor`, defaulting to **1.3**.
+
+| Evidence | Reservation |
+|---|---|
+| Limit only | Full limit `L` |
+| Limit and reliable peak | `min(L, f × P)` |
+| Reliable peak only | `f × P` |
+| Neither | Configured fallback for the component, or block admission if missing |
+
+Round up to the scheduler's accounting precision. Always honor mandatory minimums and guaranteed capacity. Reject conflicting requirements. Where a protocol requires dedicated capacity, reserve it in full. Reducing a reservation below a limit permits overcommitment and cannot guarantee peak capacity for simultaneous bursts.
+
+For example, a sandbox with a 4 vCPU limit and a reliable 2 vCPU peak reserves 2.6 vCPUs at the default factor. A 3.5 vCPU peak raises the reservation to 4. The sandbox retains its 4 vCPU limit in both cases.
+
+### 4.3 Headroom and admission
+
+The [worker inventory](../examples/workers.yaml) references a separate [scheduler policy](../examples/resources.yaml). Configure CPU and RAM headroom per host and disk headroom per filesystem as a percentage of total capacity. Apply each reserve once across all plans sharing that resource. Validate nonnegative headroom below capacity and a finite multiplier of at least 1.
+
+Before dispatch, atomically check existing reservations plus new demand against usable capacity after headroom. Also check live availability, external load and pressure. Avoid counting the same consumption twice. Deduct existing image and evidence storage from disk availability and reserve incremental writes and temporary build space. Hold starts when required telemetry is stale or pressure threatens headroom. Report permanent capacity mismatches separately from temporary contention.
+
+For example, worker-b has 12 vCPUs. After 1.5 vCPUs of headroom and 0.5 for one runner, 10 remain. Three jobs needing 2.6 vCPUs each fit the CPU budget. Adding a 0.75 vCPU sidecar to each raises demand to 10.05, so only two fit. RAM, disk, endpoint capacity and plan parallelism can further reduce admission.
+
+### 4.4 Measurement and recovery
+
+Collect per-phase CPU usage over recorded sampling intervals, CPU throttling, peak resident memory and total memory charged to the sandbox, swap, OOM events, peak disk occupancy and I/O pressure. Include child processes and auxiliary services. Retain the effective limits, reservations, observed peaks and reason for each sizing decision.
+
+Use the highest valid peak across comparable completed attempts. Match task revision, execution environment, worker class, phase and concurrency. Measure short CPU bursts and concurrent demand across components. A whole-run average or a single idle sample cannot justify a reduction. Treat sparse or incomplete evidence as uncalibrated.
+
+After OOM, swap use or resource throttling, flag the affected resource and suspend reductions until reviewed and revalidated. Reserve the full limit where known. Otherwise require a reviewed conservative estimate. Never increase a published limit automatically. Reconcile reservations on restart and release them only when their resources are free.
+
+Test cold starts, capped estimates, unbounded sidecars, a larger verifier, simultaneous submissions on a shared worker, exhausted headroom and recovery after a pressure event.

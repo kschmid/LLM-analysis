@@ -1,0 +1,13 @@
+# Synthetic scheduler settings. Apply these defaults once per worker.
+headroom:
+  cpu_vcpu: 1.5
+  memory_mib: 3072
+  disk_percent: 12
+measurement_factor: 1.3
+
+# Estimates for missing requirements, per component and per resource.
+fallbacks:
+  runner_fixed:    {cpu_vcpu: 0.5,  memory_mib: 512,  disk_mib: 256}
+  api_request:     {cpu_vcpu: 0.15, memory_mib: 128,  disk_mib: 16}
+  sandbox:         {cpu_vcpu: 3,    memory_mib: 6144, disk_mib: 8192}
+  sidecar:         {cpu_vcpu: 0.75, memory_mib: 768,  disk_mib: 512}

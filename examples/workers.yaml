@@ -1,10 +1,13 @@
 # Synthetic inventory for B. Verify capabilities on the workers at admission.
+resource_policy: resources.yaml
 workers:
   - id: worker-a
     os: linux
     arch: arm64
+    capacity: {cpu_vcpu: 8, memory_mib: 24576, disk_mib: 102400}
     capabilities: [isolated_execution, enforce_no_swap]
   - id: worker-b
     os: linux
     arch: x86_64
+    capacity: {cpu_vcpu: 12, memory_mib: 49152, disk_mib: 204800}
     capabilities: [isolated_execution, enforce_no_swap]
