@@ -1,0 +1,7 @@
+schema_version: 1
+id: quantization
+version: 1
+mode: evaluate
+rules:
+  first_choice_mismatch_rate: {warn_above: 0.02, max_value: 0.05}
+  retrieval_accuracy: {direction: higher, warn_above: 0.01, max_loss: 0.03, unit: absolute}

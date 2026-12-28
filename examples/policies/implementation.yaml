@@ -1,0 +1,10 @@
+schema_version: 1
+id: implementation
+version: 1
+mode: evaluate
+rules:
+  first_choice_mismatch_rate: {max_value: 0}
+  mean_estimated_kl: {max_value: reference_self_variation}
+  max_abs_logprob_change: {max_value: reference_self_variation}
+  deterministic_mismatch_rate: {max_value: 0}
+  retrieval_accuracy: {direction: higher, max_loss: 0, unit: absolute}

@@ -27,4 +27,10 @@ llm-analysis submit examples/plan.yaml --endpoint demo-hosted
 llm-analysis submit examples/plan.yaml --endpoint demo-hosted --apply --wait
 ```
 
+## Evaluating archived measurements
+
+Apply a [versioned policy](architecture/LLM-ANALYSIS.md#evaluation-policies) to a saved comparison. The [four sample policies](examples/policies) cover implementation updates, quantization, performance optimization and comparisons with alternative models or hosted APIs.
+
+Scripts can use the [exit codes and JSON contract](architecture/LLM-ANALYSIS.md#machine-readable-evaluation-results). Only exit code zero means acceptance. The [example result](examples/evaluation.json) shows a warning for changed token choices alongside improved retrieval accuracy.
+
 See [Acknowledgements](ACKNOWLEDGMENTS.md) for the external projects behind the proposed integrations.

@@ -138,13 +138,44 @@ Every comparison must show definition differences, matched counts, denominators,
 - **Benchmarks** — pair by question and protocol. Report scores, changed verdicts in both directions, timeouts, missing results and cost per solved item. Keep published conditions fixed. Separate differently timed protocols and infrastructure failures.
 - **Operational** — compare like timing boundaries, cache states, workloads and actual concurrency. Separate API client latency from internal engine time. Missing probabilities or server telemetry do not prevent compatible answer comparisons.
 
-Policies classify evidence as pass, warning, failure, inconclusive, not measured or not comparable. Version thresholds before evaluating candidates. Keep a frozen quality reference to detect cumulative drift and a separately identified accepted performance reference.
+### Evaluation policies
 
-| Purpose | Policy guidance |
+Store a comparison independently of its evaluation. Choose a baseline and candidate by immutable measurement ID. Either may be archived, collected on another machine or recorded through a hosted API. Retain the comparison inputs, differences and coverage so that applying a different policy requires no inference or live endpoint. Keep a frozen quality reference and, where needed, a separately identified performance reference.
+
+Select a versioned policy explicitly. A tolerance describes what the user will accept for a given purpose. It cannot establish how the candidate was built. Freeze the policy before qualification and archive its exact contents with each evaluation. Record the reference used for each metric when references differ.
+
+| Example policy | Decision |
 |---|---|
-| Engine optimization | Require identical first choices and deterministic answers including tools and vision. Bound probability drift by reference self-variation. Preserve retrieval and supported capabilities. |
-| Quantization | Report numerical changes separately from quality preservation. Define acceptable quality loss and resource trade-offs explicitly. |
-| Cross-engine or hosted API | Apply only supported comparisons. Disclose hidden settings, tokenization mismatches and limits on attribution. |
+| [Implementation update](../examples/policies/implementation.yaml) | Require identical first choices and deterministic outputs, including tools and vision. Bound probability drift by repeated reference measurements. |
+| [Quantization](../examples/policies/quantization.yaml) | Allow independently configured numerical and functional changes. Report each separately. |
+| [Performance optimization](../examples/policies/performance.yaml) | Preserve implementation quality and limit throughput loss and latency increases per workload. |
+| [Alternative model or public API](../examples/policies/alternative.yaml) | Describe compatible observations without a quality verdict. To require acceptance, use evaluate mode with explicit rules for the supported metrics. |
+
+All example thresholds are illustrative. Evaluate each rule at each required operating point in the baseline scope. Preserve the underlying protocol's aggregation units. A faster workload cannot offset a regression elsewhere.
+
+- `max_value` bounds a directly measured difference. Rates use fractions from 0 to 1. For `reference_self_variation`, resolve the limit from archived calibration for the same metric, workload and conditions. Record its ID and resolved value. Missing calibration makes the rule inconclusive.
+- `max_loss` bounds degradation. For higher-is-better metrics compute baseline minus candidate. For lower-is-better metrics compute candidate minus baseline. Relative loss divides this difference by the absolute baseline. A zero denominator makes relative evaluation inconclusive. An absolute loss of 0.01 in accuracy is one percentage point.
+- Compare unrounded values. Exceeding the maximum fails. Otherwise exceeding an optional `warn_above` gives a warning. Equality is within that limit. A negative loss is an improvement. Reject unknown rules, invalid units, inverted limits and empty evaluation policies.
+- Require all rules in evaluate mode. Record missing observations as `not_measured` and incompatible ones as `not_comparable`. Incomplete required coverage prevents a pass. In describe mode disclose gaps and retain compatible results. An empty intersection is inconclusive in either mode.
+
+### Machine-readable evaluation results
+
+Provide one versioned JSON object on standard output in machine-readable mode. Send diagnostics to standard error. Scripts can branch on the process exit code and inspect stable fields without parsing prose. This contract applies to evaluation, independently of submission and waiting. Command syntax remains open.
+
+| Exit code | Overall status | Meaning |
+|---|---|---|
+| 0 | `pass` | All required checks passed or improved. |
+| 1 | `warning` | At least one warning and no failure or required evidence gap. |
+| 2 | `failure` | At least one required limit was exceeded. |
+| 3 | `inconclusive` | Required evidence is insufficient or no compatible observations exist. |
+| 4 | `descriptive` | A comparison was reported without an acceptance decision. |
+| 64 | `error` | Invalid policy, unreadable input or evaluation error. |
+
+For mixed outcomes use the first applicable status in this order — error, failure, inconclusive, warning, pass. Keep every individual finding. Descriptive runs return only descriptive, inconclusive or error. Reserve zero for an affirmative acceptance decision.
+
+Follow the [synthetic JSON example](../examples/evaluation.json). Include schema version, comparison and measurement IDs, policy ID and version, overall status, matching exit code, results and exclusions. Each result identifies the metric and point, coverage, applicable values and limits, status and stable reason code. Include exclusion reasons even when other checks pass. For errors include a machine-readable error code and any available IDs. Version breaking changes to fields, codes or meanings.
+
+Acceptance tests must cover exact threshold boundaries, both metric directions, zero baselines, missing calibration, partial coverage, mixed verdicts and an API lacking probabilities. Verify process codes against JSON and reevaluate one saved comparison under two policies with both endpoints offline.
 
 ### Qualification of incremental engine changes
 

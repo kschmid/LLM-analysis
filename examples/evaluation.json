@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "comparison_id": "demo-comparison",
+  "baseline_id": "demo-original",
+  "candidate_id": "demo-quantized",
+  "policy": {"id": "quantization", "version": 1},
+  "status": "warning",
+  "exit_code": 1,
+  "results": [
+    {
+      "metric": "first_choice_mismatch_rate", "point": "demo-prefixes",
+      "matched": 100, "required": 100, "value": 0.03,
+      "warn_above": 0.02, "limit": 0.05,
+      "status": "warning", "reason": "warning_limit_exceeded"
+    },
+    {
+      "metric": "retrieval_accuracy", "point": "demo-retrieval",
+      "matched": 100, "required": 100, "baseline": 0.94, "candidate": 0.95,
+      "value": -0.01, "warn_above": 0.01, "limit": 0.03,
+      "status": "improved", "reason": "lower_loss"
+    }
+  ],
+  "exclusions": []
+}
