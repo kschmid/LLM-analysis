@@ -79,7 +79,7 @@ The execution plan references this definition and selects work for a run. Keep e
 
 For established benchmarks impose token limits only when the published protocol specifies them. Preserve the source, revision, unit and scope of each limit, including whether it applies per request, task or episode. Track remaining cumulative budgets across calls. Preserve published time, task and tool budgets independently.
 
-At each turn, account for the complete formatted request, including templates, tool definitions and history. Allow generation up to the remaining supported context at the selected concurrency, subject to a genuine endpoint output ceiling and any applicable published budget. Never derive a fixed output allowance from reasoning effort, historical metadata, library defaults or example scripts. Verify how the harness, any relay and the server handle omitted output limits. A client trace alone cannot rule out a shorter server default. Omit the parameter only when the effective behavior is verified. Record the per-request window and policy, and preserve unknown values for historical runs. Flag an unverifiable or incompatible configuration before scoring.
+At each turn, account for the complete formatted request, including templates, tool definitions and history. Allow generation up to the remaining supported context at the selected concurrency, subject to a genuine endpoint output ceiling and any applicable published budget. Never derive a fixed output allowance from reasoning effort, historical metadata, library defaults or example scripts. Use the declared server and relay behavior for omitted output limits. Check the harness configuration against that declaration without probing the endpoint. Record the per-request window and policy, and preserve unknown values for historical runs. Flag missing required settings or incompatible configurations before scoring.
 
 Send reasoning effort explicitly wherever supported. Record the requested and effective effort, formatted input length, supported context, endpoint ceiling, applicable published limits, actual request parameters and termination reason. Distinguish endpoint exhaustion from a published limit. Compare historical runs with different limits as separate protocols. Deliberately sized performance probes belong to A.
 
@@ -88,6 +88,8 @@ Test the [uncapped benchmark example](../examples/text-benchmark.yaml) at two pr
 ## 3. Execution planning
 
 ### 3.1 Plan contents
+
+B trusts the endpoint profile supplied by the user for submission, execution and recovery. Check that the declaration supplies the settings needed by the selected protocol. Never require prior characterization or automatic endpoint capability checks. Worker resource checks and sandbox validation still apply.
 
 A B plan is an ordered list of benchmarks. The [minimal example](../examples/single-task.yaml) selects one task. The [mixed example](../examples/plan.yaml) combines whole benchmarks and selected tasks. Supply the endpoint at submission. Keep worker inventories, credentials and resource policies outside the plan.
 
@@ -111,9 +113,9 @@ llm-analysis cancel JOB_ID
 llm-analysis cancel PLAN_ID
 ```
 
-- **Default preview** validates the selection, protocol, prerequisites and endpoint. Show planned jobs, reusable results, resource needs and blockers without reserving resources or launching work.
+- **Default preview** validates the selection, protocol, prerequisites and declared profile. Show planned jobs, reusable results, resource needs and blockers without reserving resources or launching work.
 - **`--apply`** revalidates and atomically accepts at most one active plan per endpoint. Persist the plan before dispatch. Reject a competing submission immediately with a nonzero exit status and the active plan ID. Never queue another plan for that endpoint. Submit separate plans for distinct endpoints, including identical replicas.
-- **`--rerun`** requests fresh attempts for all selected work. It also affects preview. Otherwise reuse compatible completed results, counting each independent repetition once. Run missing or invalid work. Preserve prior evidence, including valid zero scores.
+- **`--rerun`** requests fresh attempts for all selected work. It also affects preview. Otherwise reuse only completed valid results with matching [measurement identity](LLM-ANALYSIS.md#measurement-identity-and-reuse), counting each independent repetition once. Run missing or invalid work. Preserve prior evidence, including valid zero scores.
 - **`--wait`** with `--apply` blocks until the submitted plan reaches a terminal state. Return zero for completed execution, including valid negative benchmark outcomes. Return nonzero on rejection, cancellation or incomplete execution. Without `--wait`, return the plan ID on acceptance.
 - **Status and cancellation** use the same client. Show plan and job IDs, progress and blocking reasons. Job cancellation applies only to the selected job. Plan cancellation stops dispatch and cancels pending jobs. Running jobs finish by default. See [execution and recovery](#6-execution-and-recovery) for immediate cancellation and pause. Preserve completed results and partial evidence. Never retry cancelled jobs automatically.
 
@@ -249,7 +251,7 @@ Persist the requested action before acknowledging it. Track plan, job, repetitio
 
 Pause and cancellation are graceful by default. Stop new dispatch and retries for the affected work as soon as the request is accepted. Apply the same cancellation modes to `cancel JOB_ID` without disturbing sibling jobs. A cancelled job stays cancelled when its plan resumes. Preserve every completed grade, including zero. An interrupted attempt without a verdict remains ungraded.
 
-A paused plan retains its endpoint assignment under the one-plan rule. Release worker resources once attempts and cleanup finish. On `resume PLAN_ID`, revalidate deployment identity, protocol, environment manifest and resource availability before dispatching remaining work. Report mismatches and block affected jobs. Repeated control requests must never duplicate work.
+A paused plan retains its endpoint assignment under the one-plan rule. Release worker resources once attempts and cleanup finish. On `resume PLAN_ID`, compare the declared measurement identity with the saved one and recheck the protocol, environment manifest and resource availability before dispatching remaining work. Report mismatches and block affected jobs. Repeated control requests must never duplicate work.
 
 ### 6.2 Planned reboot and shutdown
 
@@ -344,7 +346,7 @@ Record `endpoint_unavailable` when a request cannot reach the endpoint or loses 
 
 Exclude both open and resolved endpoint incidents from all scoring and operational reliability assessments, even when a crash is confirmed. An interrupted attempt without a valid result leaves the item incomplete. Preserve any valid grade already obtained. Score only the valid attempt for each requested repetition.
 
-Mark the incident resolved after a successful run on the affected endpoint or a verified restart that restores service. Resolution does not complete an ungraded item. Record the resolution time and evidence separately from the original failure. If the API or deployment changed, block resumption until revalidated. Keep results from changed deployments under distinct identities.
+Mark the incident resolved after a successful run on the affected endpoint or a verified restart that restores service. Resolution does not complete an ungraded item. Record the resolution time and evidence separately from the original failure. On a reported API or deployment change, compare the updated declaration with the saved identity. A hostname, IP or port change alone permits resumption. A changed measurement identity requires a separate run.
 
 Use the [shared recovery budget](../examples/recovery.yaml) only where the protocol and execution phase allow another attempt. Respect the Harbor restrictions in section 1. Never create an extra repetition or override a cancellation. Once the budget is exhausted, expose remaining work as incomplete.
 
@@ -407,7 +409,7 @@ Show each repetition's score and denominator. By default also report the arithme
 
 The [example settings](../examples/benchmark-analysis.yaml) and [synthetic report](../examples/benchmark-results.json) illustrate a binary benchmark without an official aggregate. The four repetitions have 27 correct answers, 7 incorrect answers, 4 counted timeouts and 2 excluded errors. The pooled score is 27/38 (71.05%). The equally weighted repetition mean is 71.25% because the last repetition has fewer graded items.
 
-Use the [shared comparison rules](LLM-ANALYSIS.md#6-offline-comparison-and-evaluation) for archived runs. Pair compatible items, show gains and losses, and compare changes with observed variation across repetitions. Report timeouts, token and tool limits, elapsed time, token use and cost per solved item where available. Keep matched-subset comparisons separate from official full-benchmark results. Link findings to the underlying attempts.
+Filtering and grouping may span engine versions while preserving the original identities. Use the [shared comparison rules](LLM-ANALYSIS.md#6-offline-comparison-and-evaluation) for archived runs. Pair compatible items, show gains and losses, and compare changes with observed variation across repetitions. Report timeouts, token and tool limits, elapsed time, token use and cost per solved item where available. Keep matched-subset comparisons separate from official full-benchmark results. Link findings to the underlying attempts.
 
 Test an official weighted score that differs from the fallback, a valid zero after a retry, an empty denominator, unequal coverage and a single repetition with no measurable between-run variation.
 

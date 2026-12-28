@@ -11,6 +11,6 @@ endpoint_unavailable:
   handling: diagnostics_only
   retry: shared_infrastructure_budget_if_eligible
   resolve_on: [successful_run, verified_restart]
-  on_api_or_deployment_change: block_until_revalidated
+  on_api_or_deployment_change: compare_declared_identity
   include_in_scoring: false
   include_in_reliability: false

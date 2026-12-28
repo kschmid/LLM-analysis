@@ -28,7 +28,7 @@ The [B architecture and implementation handover](B-ESTABLISHED-BENCHMARKING.md) 
 
 Keep A and B in one repository. Each must install and run independently with the shared core and its own dependencies, runners and execution environments. The core owns endpoint identities, profiles, protocol and plan formats, scheduling and resource coordination, evidence storage, comparison and reporting. Keep harness-specific execution and scoring inside B. Neither subsystem imports the other's runners.
 
-B may consume a previously validated profile without running A. A must work without installing benchmark harnesses or sandbox services. When both use the same host, coordinate reservations through the same ledger. Test both independent installations and a combined deployment.
+B trusts the user-declared endpoint profile. It requires no prior measurements from A and performs no automatic capability probes. A must work without installing benchmark harnesses or sandbox services. When both use the same host, coordinate reservations through the same ledger. Test both independent installations and a combined deployment.
 
 Sections 3 and 4 specify A. B uses its benchmark's own input selection, limits and scoring. Sections 2, 5 and 6 apply across both. The execution safeguards in section 7 remain requirements while B's detailed design is developed.
 
@@ -57,7 +57,7 @@ See the [acknowledgements](../ACKNOWLEDGMENTS.md) for the upstream projects that
 | System profile | Identifies a deployment, its capabilities, restrictions and operating points. |
 | Corpus | Versioned inputs with stable identities, checksums and generation provenance. |
 | Measurement protocol | Selects categories, workloads, sampling rules, repetitions and settings. |
-| Resolved plan | Freezes exact inputs, positions, request settings, operating points and assignments before execution. |
+| Resolved plan | Freezes requested work, fixed inputs, settings and selection rules. Records adaptive choices as execution proceeds. |
 | Measurement record | Immutable plan, provenance, observations, exceptions and coverage. |
 | Comparison | Offline join of compatible observations with differences, exclusions and coverage. |
 | Evaluation policy | Versioned warning and error thresholds for a purpose. |
@@ -67,9 +67,22 @@ Provide **one standard measurement profile** with configurable parameters, categ
 
 A and B use the same [submission and scheduling interface](B-ESTABLISHED-BENCHMARKING.md#3-execution-planning). A executes measurements in strict order. B allows resource-aware reordering. Analysis and visualization consume saved records independently. Their command syntax remains open.
 
-Replay checks the target's validated limits and capabilities first. Preserve compatible original inputs exactly. Record unsupported requests explicitly. A changed input or newly selected point belongs to a supplemental plan. Comparing or changing policy requires no inference or live credentials.
+Replay uses the target profile. B accepts its declared limits and capabilities directly. Preserve compatible original inputs exactly. Record unsupported requests explicitly. A changed input or newly selected point belongs to a supplemental plan. Comparing or changing policy requires no inference or live credentials.
+
+### Measurement identity and reuse
+
+Trust the supplied declaration. Keep the endpoint ID for scheduling and the run ID for provenance. Neither determines whether two observations are interchangeable.
+
+- **Identity** includes the declared model and revision, quantization, engine and version, declared hardware characteristics, serving configuration, harness and version, benchmark or probe revision, scorer, inputs and effective measurement settings. Include reasoning effort, sampling, token policy, seed and any workload concurrency specified by the protocol. A change to any such field creates a distinct identity.
+- **Location** is independent of identity. Hostnames, IP addresses, ports, endpoint URLs and credentials never enter the reuse decision. Record routing information separately where useful and safe. Never archive credentials. A change to the declared API behavior still matters when the URL stays the same.
+- **Reuse** requires an exact match for the requested item or measurement point and a valid completed result. Match each requested repetition to a distinct observation. Keep a reference to the original evidence. A valid zero is reusable. Missing identity fields are never wildcards. The `--rerun` option requests fresh work.
+- **Analysis** may select and group by any subset of attributes. Filtering by model and engine alone can include versions 1.3 and 1.4 together. Preserve the version on each record and disclose mixed groups in aggregates. A broad query never changes reuse eligibility or overrides the comparison rules in section 6.
+
+See the [example identity cases](../examples/identity.yaml). Test address changes, engine upgrades, changed hardware, repeated observations and a query spanning versions.
 
 ## 3. System characterization
+
+A executes measurements in the requested order. Within a capacity measurement, freeze the initial points, search strategy, bounds and stopping criteria before execution. Persist each selected point, its outcome and the reason for the next step. Replay the recorded points for comparison. A new search may discover additional points.
 
 A system profile describes **context per request at a specified concurrency** for one fixed serving configuration. Record available hardware, accelerator layout where applicable, runtime flags, cache and vision settings when known. Distinguish declared limits, operator restrictions, historical measurements and current observations. Never probe beyond an operator restriction.
 
@@ -88,7 +101,7 @@ operating_points:
 
 When both capacity and retrieval are requested, use the retrieval workload for boundary probes. Send distinct deterministic inputs on all concurrent streams. Record capacity and retrieval accuracy separately. A wrong answer alone does not establish a capacity failure. Reuse matching observations and run only missing retrieval points after resolving the usable limit. Never substitute a single-stream observation for concurrent verification.
 
-Subsequent runners consume validated operating points. No GPU-count sweep is implied. A different deployment configuration receives its own identity.
+Subsequent A measurements consume validated operating points. No GPU-count sweep is implied. A different deployment configuration receives its own identity.
 
 ## 4. Corpus and measurement positions
 
@@ -188,7 +201,7 @@ Use subsystem A for semantics-preserving optimizations, including ordinary devel
 
 Passing these checks establishes agreement on tested cases. It cannot guarantee unchanged task scores. For lossy quantization, approximate algorithms or changed model semantics, define a separate quality policy and request relevant task benchmarks when needed. For GPQA comparisons with multiple baseline passes, pair questions across those passes and report reference-to-reference variation.
 
-**Reuse of capacity evidence.** A bounded compute-only change may inherit previously measured capacity points when the plan records the original evidence ID, exact configuration and a reviewed comparison of all changes since that measurement. Require unchanged device placement, runtime, model and vision residency, slot limits, KV layout, attention, context management, scheduling, allocations and workspace requirements. Check compiler resource reports for spills and changes in local memory, verify startup limits and observed headroom, and repeat long-context retrieval, concurrent numerical checks and performance measurements. Label capacity as inherited. Recheck full concurrent boundaries if evidence is missing, any relevant resource or path changes, or a check raises doubt. A declared limit or a single long lookup is insufficient.
+**Reuse of capacity evidence.** A bounded compute-only change may inherit previously measured capacity points when the plan records the original evidence ID, exact configuration and a reviewed comparison of all changes since that measurement. Require unchanged device placement, runtime, model and vision residency, slot limits, KV layout, attention, context management, scheduling, allocations and workspace requirements. Check compiler resource reports for spills and changes in local memory, verify startup limits and observed headroom, and repeat long-context retrieval, concurrent numerical checks and performance measurements. Label capacity as inherited. This is a separate engineering decision and never produces a matching measurement for the new build. Recheck full concurrent boundaries if evidence is missing, any relevant resource or path changes, or a check raises doubt. A declared limit or a single long lookup is insufficient.
 
 **Parallel serving objective.** For vision deployments, prioritize sustained aggregate throughput with multiple active requests. Report per-request latency, progress under mixed image and text arrivals, irregular occupancy, and GPU count alongside throughput. Preserve fast vision, tools and long context. More GPUs are acceptable for a separately identified operating point. Requalify capacity there and report both total and per-GPU rates.
 
@@ -208,4 +221,4 @@ Suggested delivery order and acceptance criteria:
 5. **Integration.** Rehearse parallel dispatch, interrupted attempts and recovery against isolated endpoints before migrating live workloads. Keep historical results readable.
 6. **Concurrent numerical validation.** Replay a matching control and inject a probability change confined to one slot after a peer exits. Require detection even with unchanged top choices. Reject serialized execution as evidence of batching. Verify that a complete incremental qualification can finish without scheduling GPQA.
 
-**Open decisions** include exact corpus size and seed, search resolution and retry limits, repetition counts, probability-depth default, statistical calibration for quantization, API adapters, storage format and CLI spelling.
+**Open decisions** include exact corpus size and seed, search resolution and retry limits, repetition counts, probability-depth default, statistical calibration for quantization, API adapters, A-specific payload formats and remaining CLI spelling.

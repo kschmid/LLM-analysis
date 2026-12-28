@@ -45,6 +45,10 @@ llm-analysis status
 llm-analysis resume PLAN_ID
 ```
 
+## Reusing results
+
+B trusts the declared endpoint profile without running A. Moving a service to a new hostname or port preserves [measurement identity](architecture/LLM-ANALYSIS.md#measurement-identity-and-reuse). The [example cases](examples/identity.yaml) show how an engine upgrade prevents reuse while both versions remain searchable together.
+
 ## Evaluating archived measurements
 
 [Benchmark-specific analysis](architecture/B-ESTABLISHED-BENCHMARKING.md#10-benchmark-specific-analysis) preserves official scoring rules. The [report settings](examples/benchmark-analysis.yaml) and [sample results](examples/benchmark-results.json) show how counted failures and excluded errors affect a fallback score.
