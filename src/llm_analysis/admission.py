@@ -111,6 +111,11 @@ def preview(
             "identity": job.identity,
             "source_run_id": origin.run_id if origin else None,
             "parallelism": job.parallelism,
+            "requested_parallelism": spec.plan.entries[job.entry].parallelism,
+            "endpoint_exclusive": job.requirements.exclusive,
+            "isolation_reason": job.isolation_reason,
+            "llm_activity": job.sources.get("llm_activity"),
+            "streams_per_job": job.requirements.streams,
         }
         if not origin:
             try:

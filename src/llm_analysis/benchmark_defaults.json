@@ -1,0 +1,15 @@
+{
+  "loca": "high",
+  "loca-bench": "high",
+  "loca_bench_256k": "high",
+  "swe-bench": "high",
+  "swebench": "high",
+  "swe-bench-verified": "high",
+  "swe-rebench": "high",
+  "swer": "high",
+  "terminal-bench": "high",
+  "terminal-bench-2-1": "high",
+  "terminal-bench-cpu-only": "high",
+  "tb21": "high",
+  "tb41": "high"
+}

@@ -116,6 +116,8 @@ def _show_status(data: dict[str, Any]) -> None:
             f"repetition {data['repetition']}  {data['state']}  "
             f"{data.get('blocker') or data.get('worker') or ''}"
         )
+        if data.get("isolation_reason"):
+            print(f"    Exclusive endpoint, one job ({data['isolation_reason']})")
     for worker in data.get("workers", []):
         print(
             f"  {worker['id']}  available CPU {worker['cpu_vcpu']['available']}  "
@@ -180,6 +182,8 @@ async def _submit(args: argparse.Namespace, config: Path) -> int:
                 job.get("eligible_workers", job["source_run_id"]),
                 job.get("incremental", ""),
             )
+            if job.get("isolation_reason") and job["action"] == "run":
+                print(f"  Exclusive endpoint, one job ({job['isolation_reason']})")
             if job.get("temporary_blockers"):
                 print("  Waiting for", ", ".join(job["temporary_blockers"]))
         for blocker in info["blockers"]:

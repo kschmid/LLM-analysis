@@ -384,7 +384,10 @@ class Archive:
         mkdir(path / "native")
         write_json(path / "system.json", {"endpoint_id": spec.endpoint_id, **spec.system})
         # JSON is a valid YAML 1.2 document and preserves scalar types on replay.
-        write_json(path / "plan.yaml", spec.model_dump())
+        # Preserve the accepted bytes across compatible upgrades adding schema defaults.
+        original = store.plans / spec.id / "plan.json"
+        checked(original, Resolved, live.spec_sha256)
+        atomic_bytes(path / "plan.yaml", original.read_bytes())
         write_json(
             path / "environment.json",
             {

@@ -2,6 +2,6 @@
 schema_version: 1
 inventory: workers.yaml
 endpoints: [hosted.yaml, minimal-endpoint.yaml]
-definitions: [text-benchmark.yaml, benchmark.yaml]
+definitions: [text-benchmark.yaml, benchmark.yaml, timed-benchmark.yaml]
 fixtures: fixtures.yaml
 reasoning_effort: medium

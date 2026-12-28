@@ -60,3 +60,5 @@ dist/
 !/examples/installation.yaml
 !/examples/fixtures.yaml
 !/examples/measurements.yaml
+!/examples/timed-benchmark.yaml
+!/examples/timed-plan.yaml

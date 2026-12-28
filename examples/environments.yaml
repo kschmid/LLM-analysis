@@ -20,3 +20,7 @@ benchmarks:
     network:
       agent: benchmark_required
       verifier: benchmark_required
+  example-timed-agent:
+    revision: demo-1
+    network:
+      runner: offline

@@ -4,7 +4,18 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from .config import Count, Name, Positive, Quantity, Requirements, Scalar, Schema, Text, Versioned
+from .config import (
+    Count,
+    LLMActivity,
+    Name,
+    Positive,
+    Quantity,
+    Requirements,
+    Scalar,
+    Schema,
+    Text,
+    Versioned,
+)
 
 SHA = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
@@ -84,6 +95,8 @@ class Artifacts(Schema):
 class Task(Schema):
     id: Text
     checksum: SHA
+    llm_activity: LLMActivity = "unknown"
+    timed: bool = False
     requirements: Requirements | None = None
 
 

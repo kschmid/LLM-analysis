@@ -28,3 +28,12 @@ benchmarks:
       - id: example-public-environment
         attempts:
           - {grade_validity: valid, score: 0, category: published_limit}
+  example-timed-agent:
+    revision: demo-1
+    tasks:
+      - id: search-records
+        attempts:
+          - {grade_validity: valid, score: 1}
+      - id: reconcile-events
+        attempts:
+          - {grade_validity: valid, score: 0, category: model_failure}

@@ -134,6 +134,12 @@ llm-analysis submit examples/single-task.yaml --endpoint demo-hosted --apply --w
 
 For example, if worker-b is busy, worker-a can start text tasks in the mixed plan. When worker-b becomes available, give the native verifier priority. At most two text tasks may run concurrently across all four repetitions.
 
+**Protect benchmarks from endpoint contention.** A model can miss a request or episode deadline because other jobs are consuming inference capacity. Apply an independent limit of **one job per endpoint** for high LLM activity and for timed work with unknown activity. Timed work declared low and untimed work of unknown activity follow normal admission. Recognize upstream task and request deadlines even when the harness owns their numeric values. A tool budget alone does not imply timing.
+
+Use the [activity declarations](../src/llm_analysis/benchmark_defaults.json) for LOCA, SWE-bench, SWE-rebench and Terminal-Bench. These are local scheduling decisions, independent of published conditions. Support explicit `llm_activity` in benchmark definitions and initialized tasks. A high declaration takes precedence. Keep the requested plan ceiling, effective ceiling and reason visible. Use the effective exclusivity requirement in reuse decisions.
+
+Drain existing work before starting an isolated job. Hold the endpoint through that attempt and cleanup. The rule applies across tasks, entries, repetitions, workers and retries, even with ample host resources. Independent endpoints can run concurrently. Preserve any mandatory streams inside a task and all published deadlines and budgets. See the [timed plan](../examples/timed-plan.yaml) and [operating guide](../docs/core.md#endpoint-sharing).
+
 The scheduler coordinates CPU, RAM, disk, file access and other shared reservations across endpoints. Check endpoint concurrency and context limits as well as worker compatibility. Recompute available capacity as jobs start and finish. Keep each multi-turn job on its assigned endpoint.
 
 ### 3.4 Recovery and boundaries

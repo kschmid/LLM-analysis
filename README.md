@@ -2,7 +2,7 @@
 
 LLM Analysis is designed to compare language model deployments across machines, engine versions, quantizations and hosted APIs. A saved measurement should let you reassess a result even after the original endpoint goes offline.
 
-**Version 0.1.0** implements the shared Python core, configuration schemas, scheduler and filesystem archives. The bundled CLI executor runs synthetic jobs offline. Actual model measurements, Harbor and EvalScope execution, remote worker transport, comparison and visualization are separate implementation steps.
+**Version 0.1.1** implements the shared Python core, configuration schemas, scheduler and filesystem archives. The bundled CLI executor runs synthetic jobs offline. Actual model measurements, Harbor and EvalScope execution, remote worker transport, comparison and visualization are separate implementation steps.
 
 ## Run the offline example
 
@@ -49,6 +49,7 @@ These synthetic YAML files illustrate the configuration format. The domains are 
 - **A** · The [hosted endpoint profile](examples/hosted.yaml) declares 65,536 tokens for one request and 16,384 per request at six concurrent requests. A CPU-only client can probe these boundaries.
 - **B** · Start with [one task](examples/single-task.yaml) or a [mixed plan](examples/plan.yaml) that repeats a whole benchmark twice and two selected tasks four times each. The scheduler uses a separate [worker inventory](examples/workers.yaml). Only worker-b meets the [native verifier requirements](examples/benchmark.yaml). Either worker can run the [text tasks](examples/text-benchmark.yaml).
 - **Scheduler** · The [resource policy](examples/resources.yaml) sets headroom, a configurable multiplier for measured peaks and fallback estimates. The [reservation rules](architecture/B-ESTABLISHED-BENCHMARKING.md#4-resource-management) apply across plans sharing a worker.
+- **Timed tasks** · The [timed plan](examples/timed-plan.yaml) requests six concurrent jobs. Each [inference-heavy agent](examples/timed-benchmark.yaml) gets the endpoint to itself, then ordinary text jobs can overlap. See [endpoint sharing](docs/core.md#endpoint-sharing).
 - **Environments** · The [environment policy](examples/environments.yaml) keeps the infrastructure offline during execution. The [synthetic resolution examples](examples/network-resolution.yaml) show how a public agent can have an offline verifier and how explicit permissions differ from defaults. See [environment and image management](architecture/B-ESTABLISHED-BENCHMARKING.md#5-environment-and-image-management).
 - **Recovery** · The [scheduler policy](examples/recovery.yaml) preserves explicit pauses across restarts. See [execution and recovery](architecture/B-ESTABLISHED-BENCHMARKING.md#6-execution-and-recovery) for cancellation, crash recovery and planned reboots.
 - **Storage** · The [storage policy](examples/storage.yaml) separates [single-scheduler state](architecture/B-ESTABLISHED-BENCHMARKING.md#64-single-scheduler-and-filesystem-persistence) from result archives. Datasets use shared storage and images stay in the container runtime. The [manifest excerpt](examples/artifact-references.json) uses placeholder digests. See [result storage and provenance](architecture/B-ESTABLISHED-BENCHMARKING.md#7-result-storage-and-provenance).

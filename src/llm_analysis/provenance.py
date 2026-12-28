@@ -26,6 +26,7 @@ class Runtime(Schema):
 def runtime() -> Runtime:
     directory = Path(__file__).parent
     modules = {p.name: file_digest(p) for p in directory.glob("*.py")}
+    modules["benchmark_defaults.json"] = file_digest(directory / "benchmark_defaults.json")
 
     def shipped_file(name: str) -> str | None:
         for folder in (directory, directory.parent.parent):

@@ -27,6 +27,8 @@ INPUTS = {
     "recovery": "recovery",
     "benchmark": "benchmark",
     "text-benchmark": "benchmark",
+    "timed-benchmark": "benchmark",
+    "timed-plan": "plan",
     "benchmark-analysis": "benchmark-analysis",
     **{f"policies/{p.stem}": "policy" for p in (EXAMPLES / "policies").glob("*.yaml")},
 }

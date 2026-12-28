@@ -14,6 +14,8 @@ The first-party predecessor is the private `LLM-Benchmarking` repository, revisi
 | `token_policy.py` · `published` and `tasks.py` · `check_controls`, `generation` | `config.py`, `planning.py` and `generation.py` require sourced protocol limits and account for formatted input and cumulative budgets using the declared profile. |
 | `verdict.py` · `verifier_reward` and `tasks.py` · `collect`, `rows_of`, `harbor_rows` | The grade validity and item/attempt distinctions inform `protocols.py` and `storage.py`. Framework-specific parsers and verifier replay remain outside the core. |
 
+The [benchmark activity defaults](src/llm_analysis/benchmark_defaults.json) include the registered IDs `loca`, `swer`, `tb21` and `tb41` from the predecessor's `tasks.py` registry at the revision above. The activity classifications are local scheduling settings. They do not represent upstream concurrency mandates.
+
 ## Imported dependencies
 
 The [package metadata](pyproject.toml) declares supported versions. The [lock file](uv.lock) pins distributions and hashes for development and reproducible installations. The following runtime packages are installed separately and used unmodified. Copyright notices and full license texts accompany each installed distribution. Each attempt records the actual direct dependency versions, the source digest, and the checksums of this inventory and the lock file.

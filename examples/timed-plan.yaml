@@ -1,0 +1,7 @@
+# Parallelism is an upper bound. Each agent job gets the endpoint to itself.
+benchmarks:
+  - name: example-timed-agent
+    repetitions: 2
+    parallelism: 6
+  - name: example-text
+    parallelism: 2

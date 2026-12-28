@@ -1,14 +1,16 @@
 """Resolve requested selections into stable work and independent observation keys."""
 
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 
 from .config import (
     Definition,
     EndpointProfile,
     Generation,
+    LLMActivity,
     Name,
     Plan,
     Positive,
@@ -19,10 +21,30 @@ from .config import (
     Versioned,
     WorkerRequirements,
 )
-from .files import Invalid, digest
+from .files import Invalid, digest, read_json
 from .installation import Workspace
-from .protocols import SHA, Artifacts, Suite
+from .protocols import SHA, Artifacts, Suite, Task
 from .provenance import Runtime, runtime
+
+# Exact aliases are data, independent of any runner and of the transport address.
+DEFAULT_ACTIVITY = TypeAdapter(dict[Name, LLMActivity]).validate_python(
+    read_json(Path(__file__).with_name("benchmark_defaults.json"))
+)
+
+
+def isolation(bm: Definition, task: Task) -> tuple[LLMActivity, str | None]:
+    """The strongest evidence wins. Missing timing evidence never implies low activity."""
+    activities = (
+        bm.llm_activity,
+        task.llm_activity,
+        DEFAULT_ACTIVITY.get(bm.benchmark.casefold(), "unknown"),
+    )
+    if "high" in activities:
+        return "high", "high_llm_activity"
+    if "low" in activities:
+        return "low", None
+    timed = bm.timed or task.timed or bm.request_timeout_seconds or bm.task_timeout_seconds
+    return "unknown", "timed_unknown_activity" if timed else None
 
 
 def new_id(prefix: str) -> str:
@@ -44,6 +66,12 @@ class Job(Versioned):
     sources: dict[str, Name]
     retry_allowed: bool
     timeout_seconds: Positive | None = None
+
+    @property
+    def isolation_reason(self) -> str | None:
+        return self.sources.get("endpoint_isolation") or (
+            "protocol" if self.requirements.exclusive else None
+        )
 
     @property
     def observation(self) -> tuple[str, int]:
@@ -181,6 +209,11 @@ def resolve(
         # Match the effective generation settings, regardless of which layer provided them.
         settings = protocol.model_dump()
         settings["definition"]["generation"] = generation.model_dump()
+        # The effective sharing restriction affects comparability. Its classification
+        # and the source of the declaration are metadata, not additional workload.
+        settings["definition"].pop("llm_activity")
+        settings["definition"].pop("timed")
+        requested = selection.parallelism or max(p.parallelism for p in profile.operating_points)
         for repetition in range(1, count + 1):
             for task_id in ids:
                 key = (name, task_id, repetition)
@@ -189,6 +222,20 @@ def resolve(
                 selected.add(key)
                 task = tasks[task_id]
                 req = _requirements(bm.requirements, task.requirements)
+                policy: dict[str, str] = {}
+                if plan.benchmarks:
+                    activity, reason = isolation(bm, task)
+                    policy["llm_activity"] = activity
+                    if reason:
+                        policy["endpoint_isolation"] = reason
+                        req = req.model_copy(update={"exclusive": True})
+                    if (
+                        bm.timed
+                        or task.timed
+                        or bm.request_timeout_seconds
+                        or bm.task_timeout_seconds
+                    ):
+                        policy["timed"] = "yes"
                 # Independent of the selected inference server and the assigned worker.
                 calibration = digest(
                     {
@@ -211,6 +258,7 @@ def resolve(
                         "task": calibration,
                         "kind": "A" if plan.measurements else "B",
                         "workload_concurrency": req.streams,
+                        **({"native_deadline": True} if bm.timed or task.timed else {}),
                     }
                 )
                 jobs.append(
@@ -221,8 +269,7 @@ def resolve(
                         task=task_id,
                         task_checksum=task.checksum,
                         repetition=repetition,
-                        parallelism=selection.parallelism
-                        or max(p.parallelism for p in profile.operating_points),
+                        parallelism=1 if req.exclusive else requested,
                         requirements=req,
                         identity=identity,
                         calibration_key=calibration,
@@ -230,7 +277,10 @@ def resolve(
                         retry_allowed=bm.retries_allowed,
                         sources={
                             "reasoning_effort": source,
-                            "parallelism": "plan" if selection.parallelism else "endpoint",
+                            **policy,
+                            "parallelism": "endpoint_isolation"
+                            if req.exclusive
+                            else ("plan" if selection.parallelism else "endpoint"),
                             "repetitions": "plan"
                             if selection.repetitions
                             else ("benchmark" if bm.required_repetitions else "default"),

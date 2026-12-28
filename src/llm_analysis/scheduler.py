@@ -250,6 +250,10 @@ class Scheduler:
                     if progress.blocked != reason:
                         progress.blocked = reason
                         changed = True
+                    if job.requirements.exclusive and reasons == ["endpoint_exclusive"]:
+                        # Drain the endpoint for this job. Filling it with later entries
+                        # would keep postponing an otherwise eligible isolated job.
+                        break
                     continue
                 self.cursor = pid
                 try:

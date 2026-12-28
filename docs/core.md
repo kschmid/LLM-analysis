@@ -1,4 +1,4 @@
-# Shared core 0.1.0
+# Shared core 0.1.1
 
 This guide covers the working interfaces. The [architecture](../architecture/LLM-ANALYSIS.md) also describes later work. The core runs on a local POSIX filesystem with advisory locking, hard links, atomic rename, directory synchronization and Unix sockets. No model server, database, container daemon or GPU is required for the [example](../README.md#run-the-offline-example).
 
@@ -22,6 +22,26 @@ llm-analysis validate installation examples/installation.yaml
 ```
 
 The JSON Schemas describe exported structures. Use `validate` for cross-field rules and `validate installation` to check linked files. Duplicate keys, unknown fields, YAML aliases and unsupported schema versions fail validation. A private profile may use `api_key` or `credential_env`. The executor receives a private copy. Scheduling identities, status and generated records omit credentials and endpoint addresses. A runner must exclude secrets from any native evidence it supplies.
+
+## Endpoint sharing
+
+For B, `llm_activity` is a classification supplied by a benchmark definition, initialized task or the [bundled list](../src/llm_analysis/benchmark_defaults.json). It is independent of CPU, memory, disk and maximum server concurrency. The scheduler uses no guessed percentage or live model probes.
+
+| Activity | Timed | Untimed |
+| --- | --- | --- |
+| `high` | One job alone | One job alone |
+| `unknown` or omitted | One job alone | Normal admission |
+| `low` | Normal admission | Normal admission |
+
+A task or request timeout implies timed execution. Set `timed: true` when the upstream harness owns a deadline, including an episode deadline. A tool budget alone imposes no deadline. Any high declaration takes priority. An explicit exclusive protocol always takes priority too. The built-in list matches exact IDs ignoring case, including LOCA, SWE-bench, SWE-rebench, Terminal-Bench and the aliases `loca`, `swer`, `tb21` and `tb41`. Declare activity explicitly for other identifiers.
+
+```sh
+llm-analysis --config examples/installation.yaml submit examples/timed-plan.yaml --endpoint demo-hosted --json
+```
+
+For the first four jobs, `requested_parallelism` is 6, effective `parallelism` is 1 and `isolation_reason` is `high_llm_activity`. A timed task without a classification reports `timed_unknown_activity`. The scheduler drains its other jobs on this endpoint before starting an isolated attempt. Repetitions, retries and different plan entries cannot share that slot. Separate endpoint IDs remain independent. Operators must keep unrelated clients off the benchmark endpoint if outside traffic could interfere.
+
+The restriction changes how many independent jobs start. It preserves any concurrency required inside a single workload, published deadlines, scores, token policy and tool budgets. A different endpoint sharing requirement gives the observation a different reuse identity. No rule is applied to intentional A load probes.
 
 ## Operator controls
 

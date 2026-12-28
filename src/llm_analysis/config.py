@@ -13,6 +13,7 @@ Positive = Annotated[int, Field(gt=0)]
 Count = Annotated[int, Field(ge=0)]
 Quantity = Annotated[float, Field(ge=0)]
 ResourceKind = Literal["runner_fixed", "sandbox", "api_request", "sidecar"]
+LLMActivity = Literal["high", "low", "unknown"]
 Scalar = str | int | float | bool
 
 
@@ -246,6 +247,8 @@ class Definition(Versioned):
     requirements: Requirements = Field(default_factory=Requirements)
     generation: Generation = Field(default_factory=Generation)
     required_repetitions: Positive | None = None
+    llm_activity: LLMActivity = "unknown"
+    timed: bool = False  # Upstream enforces a deadline even when it owns the numeric value.
     request_timeout_seconds: Positive | None = None
     task_timeout_seconds: Positive | None = None
     tool_budget: Positive | None = None
