@@ -29,11 +29,20 @@ The [package metadata](pyproject.toml) declares supported versions. The [lock fi
 | [annotated-types](https://github.com/annotated-types/annotated-types) | 0.9.0 | MIT | Validation metadata |
 | [typing-extensions](https://github.com/python/typing_extensions) | 4.16.0 | PSF-2.0 | Typing support |
 | [typing-inspection](https://github.com/pydantic/typing-inspection) | 0.4.5 | MIT | Annotation inspection |
+| [HTTPX](https://github.com/encode/httpx) | 0.29.0 | BSD-3-Clause | Asynchronous requests and streaming |
+| [httpcore](https://github.com/encode/httpcore) | 1.0.9 | BSD-3-Clause | HTTP transport |
+| [h11](https://github.com/python-hyper/h11) | 0.16.0 | MIT | HTTP protocol |
+| [AnyIO](https://github.com/agronholm/anyio) | 4.16.0 | MIT | Asynchronous I/O |
+| [certifi](https://github.com/certifi/python-certifi) | 2026.11.20 | MPL-2.0 | Certificate bundle |
+| [idna](https://github.com/kjd/idna) | 3.22 | BSD-3-Clause | Domain encoding |
+| [Tokenizers](https://github.com/huggingface/tokenizers) | 0.23.3 | Apache-2.0 | Optional offline tokenizer JSON support |
+
+The optional tokenizer distribution brings its own dependencies as recorded in `uv.lock`. Tokenizer files remain user-supplied. Loading a local file does not use a model hub.
 
 ## Base capabilities
 
 - [llama-benchy](https://github.com/eugr/llama-benchy) provided speed measurements in earlier experiments.
-- [CPython](https://github.com/python/cpython) source and documentation provided inputs for earlier probability checks. The planned standard corpus will use original material.
+- [CPython](https://github.com/python/cpython) source and documentation provided inputs for earlier probability checks. The [standard corpus](src/llm_analysis/base/corpus.json) and deterministic generators are original synthetic material prepared for this repository. The six source documents are offered under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). They contain no copied source excerpts or benchmark questions. The base probes are independent implementations of the [measurement design](architecture/LLM-ANALYSIS.md), including batched teacher forcing and a synthetic endpoint for tests.
 
 ## Established benchmarking
 

@@ -90,7 +90,7 @@ def request_window(
         raise Invalid("Expected a nonnegative formatted token count")
     if profile.supports_effort != (generation.reasoning_effort is not None):
         raise Invalid("Resolve reasoning effort before preparing a request")
-    contexts = [p.context for p in profile.operating_points if p.parallelism >= parallelism]
+    contexts = [p.context for p in profile.points() if p.parallelism >= parallelism]
     if not contexts:
         raise Invalid("Requested concurrency exceeds the declared profile")
     context = max(contexts)

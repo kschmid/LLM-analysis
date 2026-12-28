@@ -1,0 +1,9 @@
+# The scheduler and HTTP client run on a single native machine.
+resource_policy: resources.yaml
+recovery_policy: recovery.yaml
+storage_policy: storage.yaml
+workers:
+  - id: client
+    os: native
+    arch: native
+    capacity: {cpu_vcpu: 4, memory_mib: 8192, disk_mib: 16384}

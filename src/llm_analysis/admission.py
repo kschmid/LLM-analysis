@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .artifacts import DatasetCache
+from .base.settings import BASE
 from .files import Invalid
 from .installation import Workspace
 from .planning import Job, Resolved
@@ -55,6 +56,27 @@ def placements(
     datasets: DatasetCache,
 ) -> tuple[list[Reservation], list[str]]:
     """One endpoint per plan. Place on the least occupied compatible worker."""
+    if job.benchmark == BASE:
+        from importlib.util import find_spec
+        from pathlib import Path
+
+        from .base.transport import authorization
+        from .files import file_digest
+
+        endpoint = workspace.profile(spec.endpoint_id)
+        try:
+            authorization(endpoint)
+        except Invalid:
+            return [], ["missing_endpoint_credentials"]
+        interface = endpoint.interface
+        if interface and interface.tokenizer_file:
+            if find_spec("tokenizers") is None:
+                return [], ["missing_tokenizers_package"]
+            try:
+                if file_digest(Path(interface.tokenizer_file)) != interface.tokenizer_sha256:
+                    return [], ["tokenizer_checksum_mismatch"]
+            except OSError:
+                return [], ["missing_tokenizer_file"]
     local = [c for c in claims if c.plan == spec.id]
     reason = endpoint_blocker(spec.system["operating_points"], local, job)
     if reason:

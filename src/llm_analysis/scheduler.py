@@ -374,7 +374,7 @@ class Scheduler:
         if result.grade_validity == "not_applicable" and not self.specs[active.claim.plan].ordered:
             raise Invalid("An unscored measurement cannot satisfy a benchmark job")
         learn({}, self.jobs[active.claim.job], observations, valid=False)
-        return self.store.record(active, result, observations)
+        return self.store.record(active, result, observations, expected=outcome.files)
 
     def _resolve_incidents(self, endpoint: str, event: Resolution) -> None:
         for incident in self.snapshot.incidents.values():

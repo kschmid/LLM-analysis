@@ -258,9 +258,18 @@ class StateStore:
     def receipt_path(self, plan: str, job: str, attempt: str) -> Path:
         return self.plans / plan / "jobs" / job / "attempts" / f"{attempt}.json"
 
-    def record(self, active: Active, result: Result, observations: list[Observation]) -> Receipt:
+    def record(
+        self,
+        active: Active,
+        result: Result,
+        observations: list[Observation],
+        *,
+        expected: dict[str, str] | None = None,
+    ) -> Receipt:
         self._require_owner()
         files = evidence_files(self.native(active))
+        if expected is not None and files != expected:
+            raise IntegrityError("Runner evidence changed before receipt")
         sync_tree(self.native(active))
         receipt = Receipt(
             active=active, result=result, observations=observations, finished_at=now(), files=files

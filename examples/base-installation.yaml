@@ -1,0 +1,5 @@
+# Real HTTP client. Use a private copy for any live endpoint.
+inventory: base-worker.yaml
+endpoints: [base-endpoint.yaml]
+measurements: base-profile.yaml
+reasoning_effort: medium

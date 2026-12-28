@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "origin": "Original synthetic material written for LLM Analysis. No excerpts from other projects or benchmark datasets.",
+  "terms": "CC0-1.0",
+  "documents": [
+    {
+      "id": "delta-log",
+      "kind": "prose",
+      "text": "The river survey ends at a low wooden landing. Each morning Mara puts an empty bottle in the west rack and a full one in the east rack. By noon the tide has turned. The technician checks the labels against a little brass plate above the door, then marks each matching bottle with a blue dot. On Friday two labels were missing. The first bottle had a narrow neck and a faint scratch near the base. The other was smooth.",
+      "continuation": " Neither bottle went into the sample box until the labels were replaced."
+    },
+    {
+      "id": "interval-merge",
+      "kind": "code",
+      "text": "def occupied_minutes(intervals):\n    end = None\n    total = 0\n    for start, stop in sorted(intervals):\n        if stop < start:\n            raise ValueError('reversed interval')\n        first = start if end is None else max(start, end)\n        total += max(0, stop - first)\n        end = stop if end is None else max(end, stop)\n    return total\n\nsample = [(2, 6), (4, 8), (13, 14)]",
+      "continuation": "\nassert occupied_minutes(sample) == 7\n"
+    },
+    {
+      "id": "lanterns",
+      "kind": "structured",
+      "text": "{\"survey\":\"lanterns\",\"units\":\"hours\",\"sites\":[{\"id\":\"L11\",\"tests\":[3,7,5],\"charge\":0.74},{\"id\":\"L13\",\"tests\":[8,6,6],\"charge\":0.91},{\"id\":\"L14\",\"tests\":[],\"charge\":null}],\"constraints\":{\"min_tests\":2,\"minimum_charge\":0.65},\"approved\":[\"L11\",\"L13\"]}",
+      "continuation": "\n{\"next_inspection\":\"L14\",\"reason\":\"no readings\"}"
+    },
+    {
+      "id": "path-count",
+      "kind": "mathematics",
+      "text": "A sensor moves on a rectangular lattice. Each step adds one to the first coordinate or one to the second. Let W(i,j) count the paths to (i,j) that avoid the shaded point (2,1). The two axes have count one and W(2,1) is zero. At every other interior point the two possible final steps give disjoint sets. Thus W(i,j) = W(i-1,j) + W(i,j-1). In particular W(1,2)=3 and W(2,2)=3.",
+      "continuation": " The count at (3,2) follows by adding the two incoming counts."
+    },
+    {
+      "id": "garden-notes",
+      "kind": "multilingual",
+      "text": "Die gelben Töpfe stehen im Schatten. Nach dem Regen notiert Kim die Höhe jeder Pflanze. El cuaderno verde contiene las medidas de abril. Las semillas del último sobre aún no han brotado. Le banc près du mur reste sec. Une petite plaque en bois indique le nom de chaque variété. 朝の庭で、青い鉢に水を入れた。午後には新しい葉が二枚見えた。",
+      "continuation": " Am Abend werden die Einträge gemeinsam verglichen."
+    },
+    {
+      "id": "locker-request",
+      "kind": "tools",
+      "text": "User asks for the compartment assigned to a parcel. The service accepts the parcel code, then returns a compartment and an expiry time. Request {\"name\":\"locate_parcel\",\"arguments\":{\"code\":\"QX62\"}}. Response {\"compartment\":\"C7\",\"expires\":\"16:00\"}. The next request asks whether a bicycle fits in compartment C7. Only the size service knows its inner dimensions.",
+      "continuation": " Request {\"name\":\"compartment_size\",\"arguments\":{\"id\":\"C7\"}}."
+    }
+  ]
+}

@@ -1,19 +1,26 @@
 """Resolve installation files relative to the file that references them."""
 
+import platform
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
 from pydantic import Field
 
+from .base.corpus import Corpus, generate
+from .base.settings import BASE, VERSION, MeasurementProfile
 from .config import (
     Definition,
     EndpointProfile,
+    Environment,
     Environments,
+    Generation,
+    Infrastructure,
     Inventory,
     Name,
     Plan,
     Recovery,
+    Requirements,
     Resources,
     Schema,
     Storage,
@@ -21,14 +28,21 @@ from .config import (
     Versioned,
     Worker,
 )
-from .files import Invalid, digest, load_config
+from .files import Invalid, digest, file_digest, load_config
 from .protocols import BenchmarkAnalysis, Fixtures, Policy, Suite, Task
+
+
+class Replay(Schema):
+    archive: Text
+    attempt_id: Name
 
 
 class Installation(Versioned):
     inventory: Text
     endpoints: list[Text] = Field(min_length=1)
-    definitions: list[Text] = Field(min_length=1)
+    definitions: list[Text] = Field(default_factory=list)
+    measurements: Text | None = None
+    replay: Replay | None = None
     reasoning_effort: Name | None = None
     fixtures: Text | None = None
     suites: list[Text] = Field(default_factory=list)
@@ -48,6 +62,8 @@ class Workspace:
     environments: Environments
     reasoning_effort: str | None
     fixtures: Fixtures | None
+    measurements: MeasurementProfile | None = None
+    replay: Replay | None = None
 
     def profile(self, name: str) -> EndpointProfile:
         if name not in self.endpoints:
@@ -82,10 +98,82 @@ def load_workspace(path: Path) -> Workspace:
     inventory = load_config(root / config.inventory, Inventory)
     base = (root / config.inventory).parent
     workers = {w.id: w for w in inventory.workers}
-    profiles = _index(root, config.endpoints, EndpointProfile, "id")
+    for worker in workers.values():
+        if worker.os == "native":
+            worker.os = platform.system().lower()
+        if worker.arch == "native":
+            worker.arch = platform.machine().lower()
+    profiles = {}
+    for filename in config.endpoints:
+        owner = root / filename
+        endpoint = load_config(owner, EndpointProfile)
+        if endpoint.id in profiles:
+            raise Invalid(f"Duplicate id {endpoint.id}")
+        interface = endpoint.interface
+        if interface and interface.tokenizer_file:
+            interface.tokenizer_file = str((owner.parent / interface.tokenizer_file).resolve())
+        profiles[endpoint.id] = endpoint
     definitions = _index(root, config.definitions, Definition, "benchmark")
     suites = _index(root, config.suites, Suite, "benchmark")
-    environments = load_config(base / inventory.environment_policy, Environments)
+    environments = (
+        load_config(base / inventory.environment_policy, Environments)
+        if inventory.environment_policy
+        else Environments(infrastructure=Infrastructure(), benchmarks={})
+    )
+    measurements = (
+        load_config(root / config.measurements, MeasurementProfile) if config.measurements else None
+    )
+    if config.replay and not measurements:
+        raise Invalid("A replay requires a measurement profile")
+    if measurements:
+        if BASE in definitions or BASE in suites or config.fixtures:
+            raise Invalid("Base measurements require a dedicated definition without fixtures")
+        evidence = None
+        if config.replay:
+            from .base.replay import source_attempt
+
+            config.replay.archive = str((root / config.replay.archive).resolve())
+            origin = source_attempt(Path(config.replay.archive), config.replay.attempt_id)
+            evidence = file_digest(origin / "index.json")
+            corpus = load_config(origin / "corpus.json", Corpus)
+            if load_config(origin / "measurement.json", MeasurementProfile) != measurements:
+                raise Invalid("Replaying a different protocol requires a supplemental measurement")
+        else:
+            corpus = generate(measurements)
+        definitions[BASE] = Definition(
+            provider="llm-analysis",
+            benchmark=BASE,
+            revision=VERSION,
+            protocol="standard",
+            generation=Generation(seed=measurements.seed, temperature=0),
+            requirements=Requirements(exclusive=True),
+            retries_allowed=True,
+        )
+        suites[BASE] = Suite(
+            benchmark=BASE,
+            revision=VERSION,
+            harness=BASE,
+            harness_version=VERSION,
+            scorer="observations-v1",
+            tasks=[
+                Task(
+                    id=measurements.id,
+                    checksum=digest(
+                        {
+                            "settings": measurements.model_dump(),
+                            "corpus": digest(corpus.model_dump()),
+                            "replay": evidence,
+                        }
+                    ),
+                )
+            ],
+        )
+        environments.benchmarks[BASE] = Environment(
+            revision=VERSION, network={"client": "benchmark_required"}
+        )
+    if not definitions:
+        raise Invalid("Supply a measurement profile or at least one benchmark definition")
+
     resources = load_config(base / inventory.resource_policy, Resources)
     fixtures = load_config(root / config.fixtures, Fixtures) if config.fixtures else None
     if fixtures:
@@ -133,12 +221,15 @@ def load_workspace(path: Path) -> Workspace:
         environments,
         config.reasoning_effort,
         fixtures,
+        measurements,
+        config.replay,
     )
 
 
 # These names are also accepted by the machine-readable schema command.
 SCHEMAS: dict[str, type[Schema]] = {
     "installation": Installation,
+    "measurement-profile": MeasurementProfile,
     "endpoint": EndpointProfile,
     "inventory": Inventory,
     "resources": Resources,

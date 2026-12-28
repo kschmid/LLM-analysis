@@ -9,6 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .application import application, executor_id
+from .base.corpus import generate, preserve
+from .base.replay import update_profile
+from .base.settings import MeasurementProfile
 from .config import Plan, Schema, Storage
 from .execution import simulated_usage
 from .files import Conflict, CoreError, Invalid, load_config
@@ -18,7 +22,7 @@ from .planning import Job, Resolved
 from .protocols import Artifacts, Result
 from .resources import Observation
 from .scheduler import Scheduler
-from .service import LocalService, Request, address, request
+from .service import Request, address, request
 from .state import FINISHED, LivePlan, Receipt, ReceiptEnvelope, Snapshot
 from .status import archived_status
 from .storage import Archive, Manifest, storage_at, verify
@@ -59,7 +63,19 @@ def parser() -> argparse.ArgumentParser:
     v = commands.add_parser("validate", help="validate a configuration without executing it")
     v.add_argument("kind", choices=CONTRACTS)
     v.add_argument("path", type=Path)
-    commands.add_parser("serve", help="run the foreground scheduler for offline fixtures")
+    corpus = commands.add_parser("corpus", help="materialize a frozen standard corpus")
+    corpus.add_argument("profile", type=Path)
+    corpus.add_argument("--store", required=True, type=Path)
+    update = commands.add_parser(
+        "update-profile", help="export verified operating points to a new profile"
+    )
+    update.add_argument("archive", type=Path)
+    update.add_argument("--attempt", required=True)
+    update.add_argument("--profile", required=True, type=Path)
+    update.add_argument("--output", required=True, type=Path)
+    commands.add_parser(
+        "serve", help="run the foreground scheduler for the configured installation"
+    )
     restart = commands.add_parser(
         "verified-restart", help="record an independently confirmed endpoint restart"
     )
@@ -162,7 +178,7 @@ async def _submit(args: argparse.Namespace, config: Path) -> int:
             workspace,
             args.root,
             simulated_usage,
-            executor="local-fixture" if workspace.fixtures else "external",
+            executor=executor_id(workspace),
         )
         info = engine.prepare(plan, args.endpoint, rerun=args.rerun, effort=args.effort).summary()
     else:
@@ -236,8 +252,13 @@ async def run(args: argparse.Namespace) -> int:
             )
         archive = Archive(args.root, storage)
         print(f"{archive.rebuild()} rows in {archive.catalog}")
+    elif action == "corpus":
+        print(preserve(generate(load_config(args.profile, MeasurementProfile)), args.store))
+    elif action == "update-profile":
+        update_profile(args.archive, args.attempt, args.profile, args.output)
+        print(f"Wrote {args.output}")
     elif action == "serve":
-        service = LocalService(load_workspace(config), args.root)
+        service = application(load_workspace(config), args.root)
         await service.serve(signals=True)
     elif action == "verified-restart":
         _json(

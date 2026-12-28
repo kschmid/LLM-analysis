@@ -1,0 +1,24 @@
+# Fictional, instrumented server. The byte tokenizer applies only to this fixture.
+id: sample
+endpoint:
+  base_url: https://analysis.example.invalid/v1
+  model: demo
+deployment:
+  model_revision: demo-1
+  engine: example
+  engine_version: "1.0"
+  quantization: fp16
+interface:
+  tokenizer: bytes
+  input_mode: completion_ids
+  framing_tokens: 0
+  fixed_input_bounds: {basic: 32, text: 128, structured: 128, tools: 256, vision: 512, mixed_vision: 512}
+  decode_trace: true
+  residency_trace: true
+  slot_control: true
+  cached_token_counts: true
+operating_points:
+  - {parallelism: 1, context: 16384}
+  - {parallelism: 4, context: 8192}
+operator_limits:
+  - {parallelism: 4, context: 16384}

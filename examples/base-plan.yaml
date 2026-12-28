@@ -1,0 +1,3 @@
+measurements:
+  - name: base-analysis
+    repetitions: 1

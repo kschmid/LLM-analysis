@@ -1,0 +1,21 @@
+id: standard
+categories: [load, capacity, retrieval, functional, numerical]
+seed: 1907
+additional_documents: 0
+minimum_length: 2048
+reserved_output: 128
+search: {start_context: 32768, resolution: 1024, retries: 1, max_probes: 96}
+retrieval:
+  records: 5
+numerical:
+  offsets: [-1, 0, 1]
+  top_k: 50
+  steps: 3
+  concurrent: true
+  layouts: [[0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [0, 2], [0, 1, 3]]
+# Only used if performance is explicitly selected in categories.
+performance:
+  lengths: [2048, 4096]
+  outputs: 256
+  repetitions: 1
+  cache: [cold, warm]

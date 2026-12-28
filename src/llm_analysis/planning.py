@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from pydantic import Field, TypeAdapter
 
+from .base.settings import BASE
 from .config import (
     Component,
     Definition,
@@ -245,6 +246,16 @@ def resolve(
         if name not in workspace.definitions:
             raise Invalid(f"Unknown benchmark {name}")
         bm = workspace.definitions[name]
+        if (name == BASE and not plan.measurements) or (
+            plan.measurements
+            and name != BASE
+            and (
+                workspace.measurements or workspace.suites[name].harness in ("harbor", "evalscope")
+            )
+        ):
+            raise Invalid(
+                "Choose base-analysis in measurements and established suites in benchmarks"
+            )
         suite = workspace.suites[name]
         tasks = {item.id: item for item in suite.tasks}
         ids = selection.tasks or list(tasks)
@@ -258,14 +269,28 @@ def resolve(
         generation, source = _generation(
             profile, bm, effort, selection.reasoning_effort, workspace.reasoning_effort
         )
+        if name == BASE and profile.interface:
+            if not profile.interface.send_seed:
+                generation.seed = None
+            if not profile.interface.send_temperature:
+                generation.temperature = None
         # Match the effective generation settings, regardless of which layer provided them.
         settings = protocol.model_dump()
         settings["definition"]["generation"] = generation.model_dump()
+        if (
+            name == BASE
+            and workspace.measurements
+            and "capacity" not in workspace.measurements.categories
+            and set(workspace.measurements.categories).intersection(
+                {"retrieval", "performance", "numerical"}
+            )
+        ):
+            settings["prior_capacity_valid"] = profile.prior_verified()
         # The effective sharing restriction affects comparability. Its classification
         # and the source of the declaration are metadata, not additional workload.
         settings["definition"].pop("llm_activity")
         settings["definition"].pop("timed")
-        requested = selection.parallelism or max(p.parallelism for p in profile.operating_points)
+        requested = selection.parallelism or max(p.parallelism for p in profile.points())
         for repetition in range(1, count + 1):
             for task_id in ids:
                 key = (name, task_id, repetition)
@@ -274,6 +299,42 @@ def resolve(
                 selected.add(key)
                 task = tasks[task_id]
                 req = _requirements(bm.requirements, task.requirements)
+                if name == BASE and workspace.measurements:
+                    selection_profile = workspace.measurements
+                    maximum = max(p.parallelism for p in profile.points())
+                    count_streams = 1
+                    if {"capacity", "retrieval", "performance"}.intersection(
+                        selection_profile.categories
+                    ):
+                        count_streams = maximum
+                    elif (
+                        "numerical" in selection_profile.categories
+                        and selection_profile.numerical.concurrent
+                        and profile.interface
+                        and profile.interface.decode_trace
+                    ):
+                        count_streams = max(
+                            (
+                                len(slots)
+                                for slots in selection_profile.numerical.layouts
+                                if max(slots) < maximum
+                            ),
+                            default=1,
+                        )
+                    req = req.model_copy(
+                        update={
+                            "streams": count_streams,
+                            "phases": {
+                                "execution": [
+                                    Component(
+                                        id="request" if i == 0 else f"request-{i}",
+                                        kind="api_request",
+                                    )
+                                    for i in range(count_streams)
+                                ]
+                            },
+                        }
+                    )
                 policy: dict[str, str] = {}
                 if plan.benchmarks:
                     activity, reason = isolation(bm, task)

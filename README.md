@@ -2,7 +2,7 @@
 
 LLM Analysis is designed to compare language model deployments across machines, engine versions, quantizations and hosted APIs. A saved measurement should let you reassess a result even after the original endpoint goes offline.
 
-**Version 0.1.2** implements the shared Python core, configuration schemas, scheduler and filesystem archives. The bundled CLI executor runs synthetic jobs offline. Actual model measurements, Harbor and EvalScope execution, remote worker transport, comparison and visualization are separate implementation steps.
+**Version 0.2.0** includes the shared scheduler, filesystem archives and [base measurements](docs/measurements.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. Framework integrations, remote workers and offline reports are separate implementation phases.
 
 ## Run the offline example
 
@@ -28,6 +28,15 @@ llm-analysis shutdown
 ```
 
 The first run on a new root completes 12 jobs in 16 attempts, including four simulated interruptions. The second reuses all 12 results. Add `--rerun` to request fresh work. The sample never contacts the placeholder URLs, reads API keys or starts containers. The [core guide](docs/core.md) covers schemas, Python integration, operator controls, recovery and offline verification.
+
+## Preview a base measurement
+
+```sh
+llm-analysis validate installation examples/base-installation.yaml
+llm-analysis --config examples/base-installation.yaml submit examples/base-plan.yaml --endpoint sample --json
+```
+
+The [base guide](docs/measurements.md) explains how to select a tokenizer, configure operating limits, distinguish standard API results from verified decode traces, and replay archived requests. See the [independent review log](docs/reviews.md) for the scope of the tests.
 
 ## Two ways to evaluate a deployment
 

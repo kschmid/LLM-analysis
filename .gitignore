@@ -62,3 +62,9 @@ dist/
 !/examples/measurements.yaml
 !/examples/timed-benchmark.yaml
 !/examples/timed-plan.yaml
+
+!/examples/base-installation.yaml
+!/examples/base-worker.yaml
+!/examples/base-endpoint.yaml
+!/examples/base-profile.yaml
+!/examples/base-plan.yaml

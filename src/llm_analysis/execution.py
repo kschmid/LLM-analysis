@@ -48,6 +48,7 @@ class Work:
 class Outcome:
     result: Result
     observations: list[Observation] = field(default_factory=list)
+    files: dict[str, str] | None = None
 
 
 Run = Callable[[Work], Awaitable[Outcome]]

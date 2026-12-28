@@ -25,8 +25,11 @@ class Runtime(Schema):
 @cache
 def runtime() -> Runtime:
     directory = Path(__file__).parent
-    modules = {p.name: file_digest(p) for p in directory.glob("*.py")}
-    modules["benchmark_defaults.json"] = file_digest(directory / "benchmark_defaults.json")
+    modules = {
+        p.relative_to(directory).as_posix(): file_digest(p)
+        for p in directory.rglob("*")
+        if p.is_file() and p.suffix in (".py", ".json")
+    }
 
     def shipped_file(name: str) -> str | None:
         for folder in (directory, directory.parent.parent):
@@ -35,6 +38,11 @@ def runtime() -> Runtime:
                 return file_digest(path)
         return None
 
+    from importlib.util import find_spec
+
+    packages = ["pydantic", "PyYAML", "psutil", "httpx"]
+    if find_spec("tokenizers"):
+        packages.append("tokenizers")
     return Runtime(
         core=__version__,
         source_sha256=digest(modules),
@@ -43,5 +51,5 @@ def runtime() -> Runtime:
         python=platform.python_version(),
         system=platform.system(),
         architecture=platform.machine(),
-        dependencies={name: version(name) for name in ("pydantic", "PyYAML", "psutil")},
+        dependencies={name: version(name) for name in packages},
     )

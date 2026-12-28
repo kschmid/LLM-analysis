@@ -14,3 +14,9 @@ The initial review of `f430b04` ran the original 186 tests and reproduced failur
 | Operator controls | Hold admission through a global drain. Preserve endpoint incident resolution across plans and archive transfers. Exclude disputed grades from reuse. |
 
 All 221 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. Ruff and mypy passed. Paused runs from 0.1.0 and 0.1.1 completed with both original and new grades verified. The independent reviews used synthetic jobs. This phase did not exercise a live inference server or benchmark queue.
+
+## Base measurements 0.2.0
+
+Two independent passes checked the implementation against the [base requirements](../architecture/LLM-ANALYSIS.md). The [review regressions](../tests/test_base_review.py) exercise formatted input limits for tools and images, split credentials in streamed packets, the evidence seal at handoff and recovery, conflicting capacity points and reuse after missing responses. They also cover missing numerical positions, malformed batch traces, timed output lengths, cache state, source corpus changes and incompatible replay controls.
+
+The complete 292-test suite passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. The installed wheel ran 25 cases in 28 requests against a loopback HTTP fixture, verified the archive, reused the complete result without another request and exported the measured profile. The 1M-token acceptance test exercises the search with simulated responses. It measures no production model or GPU. The instrumentation interface needs server-side evidence before concurrent residency or actual decode agreement can be established.

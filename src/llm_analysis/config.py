@@ -1,5 +1,6 @@
 """Public version-one input models. Unknown settings and implicit type coercion fail."""
 
+import itertools
 import re
 from pathlib import PurePosixPath
 from typing import Annotated, Literal, Self
@@ -157,28 +158,104 @@ class Deployment(Schema):
         return value
 
 
+class Interface(Schema):
+    """Declared protocol features. File paths and credentials remain private."""
+
+    tokenizer: Literal["tokenizers", "bytes", "unavailable"] = "unavailable"
+    tokenizer_file: Text | None = Field(default=None, exclude=True, repr=False)
+    tokenizer_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    input_mode: Literal["completion_ids", "completion_text", "chat"] = "completion_ids"
+    framing_tokens: Count = 0
+    output_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    stream: bool = True
+    send_seed: bool = True
+    send_temperature: bool = True
+    probabilities: bool = True
+    decode_trace: bool = False
+    residency_trace: bool = False
+    slot_control: bool = False
+    cached_token_counts: bool = False
+    # Count all formatted text, tools and images before generation.
+    count_route: Literal["tokenize", "../tokenize", "analysis/count"] | None = None
+    fixed_input_bounds: dict[Name, Positive] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def consistent_tokenizer(self) -> Self:
+        if self.tokenizer == "tokenizers":
+            if not self.tokenizer_file or not self.tokenizer_sha256:
+                raise ValueError("supply the tokenizer file and its SHA-256")
+        elif self.tokenizer_file or self.tokenizer_sha256:
+            raise ValueError("tokenizer files require the tokenizers adapter")
+        return self
+
+
+class CapacityEvidence(Schema):
+    run_id: Name
+    attempt_id: Name
+    observed_at: Text
+    deployment_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    uncertainties: list[Text] = Field(default_factory=list)
+
+
 class EndpointProfile(Versioned):
     id: Name
     endpoint: Endpoint
     deployment: Deployment | None = None
     operating_points: list[Point] = Field(min_length=1)
     monitoring: Monitoring | None = None
+    interface: Interface | None = None
+    operator_limits: list[Point] = Field(default_factory=list)
+    capacity_evidence: CapacityEvidence | None = None
     reasoning_effort: Name | None = None
     supports_effort: bool = True
     output_ceiling: Positive | None = None
 
     @model_validator(mode="after")
     def unique_points(self) -> Self:
-        if len({p.parallelism for p in self.operating_points}) != len(self.operating_points):
-            raise ValueError("duplicate parallelism in operating points")
+        for points in [self.operating_points, self.operator_limits]:
+            if len({p.parallelism for p in points}) != len(points):
+                raise ValueError("duplicate parallelism in operating points")
+            ordered = sorted(points, key=lambda p: p.parallelism)
+            if any(a.context < b.context for a, b in itertools.pairwise(ordered)):
+                raise ValueError("context cannot increase with concurrency")
         return self
+
+    def prior_verified(self) -> bool:
+        from .files import digest
+
+        evidence = self.capacity_evidence
+        return bool(
+            evidence
+            and "non_monotonic" not in evidence.uncertainties
+            and evidence.deployment_sha256 == digest(self.identity())
+        )
+
+    def points(self) -> list[Point]:
+        from .base.settings import boundaries
+
+        return boundaries(self.operating_points, self.operator_limits)
 
     def identity(self) -> dict:
         return {
+            **(
+                {
+                    "operator_limits": [
+                        p.model_dump()
+                        for p in sorted(self.operator_limits, key=lambda p: p.parallelism)
+                    ],
+                    "declared_points": [
+                        p.model_dump()
+                        for p in sorted(self.operating_points, key=lambda p: p.parallelism)
+                    ],
+                }
+                if self.operator_limits
+                else {}
+            ),
+            **({"interface": self.interface.model_dump()} if self.interface else {}),
             "model": self.endpoint.model,
             "deployment": self.deployment.model_dump() if self.deployment else None,
             "operating_points": sorted(
-                (p.model_dump() for p in self.operating_points), key=lambda x: x["parallelism"]
+                (p.model_dump() for p in self.points()), key=lambda x: x["parallelism"]
             ),
             "supports_effort": self.supports_effort,
             "output_ceiling": self.output_ceiling,
@@ -353,7 +430,7 @@ class Inventory(Versioned):
     resource_policy: Text
     storage_policy: Text
     recovery_policy: Text
-    environment_policy: Text
+    environment_policy: Text | None = None
 
     @model_validator(mode="after")
     def distinct(self) -> Self:
