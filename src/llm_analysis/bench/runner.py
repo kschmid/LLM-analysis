@@ -95,7 +95,7 @@ class NativeRunner:
             return False
 
     def recover(self, active: Active, job: Job, native: Path) -> Outcome | None:
-        return collect.finish(self.root, active, job, native, self.scratch(active))
+        return collect.finish(self.root, active, job, native, self.scratch(active), self.runtime)
 
     async def execute(
         self, work: Work, m: Manifest, venv: Path, scratch: Path, args: list[str], end: dict

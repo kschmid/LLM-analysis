@@ -172,6 +172,33 @@ class EvalScope(Schema):
     @model_validator(mode="after")
     def selection(self) -> Self:
         check_model_options(self.dataset_args)
+        if self.dataset == "scicode_verified":
+            if set(self.dataset_args) - {"extra_params"}:
+                raise ValueError("SciCode official mode controls prompt and example selection")
+            fields = self.dataset_args.get("extra_params", {})
+            if not isinstance(fields, dict) or set(fields) - {
+                "problem_ids",
+                "provide_background",
+                "prompt_mode",
+                "grading_envs",
+            }:
+                raise ValueError("unsupported SciCode parameter")
+            if "provide_background" in fields and type(fields["provide_background"]) is not bool:
+                raise ValueError("provide_background requires a boolean")
+            if self.split_subsets:
+                raise ValueError("SciCode is always split by problem")
+            keys = fields.get("problem_ids")
+            if "problem_ids" in fields and (
+                not keys
+                or not isinstance(keys, list)
+                or any(
+                    not isinstance(k, str)
+                    or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", k)
+                    for k in keys
+                )
+                or len(keys) != len(set(keys))
+            ):
+                raise ValueError("expected unique SciCode problem IDs")
         if self.subsets and len(set(self.subsets)) != len(self.subsets):
             raise ValueError("duplicate native subset")
         if set(self.dataset_args).difference(
@@ -228,6 +255,12 @@ class Recipe(Versioned):
             raise ValueError("an unverified mirror cannot replace the published verifier network")
         return self
 
+    @property
+    def uses_docker(self) -> bool:
+        return self.harbor is not None or (
+            self.evalscope is not None and self.evalscope.dataset == "scicode_verified"
+        )
+
     def identity(self) -> dict[str, Any]:
         data = self.model_dump(exclude={"venv"})
         if self.source.directory:
@@ -251,6 +284,7 @@ class Image(Schema):
     size: int = Field(ge=0)
     build: SHA | None = None
     bases: list[Text] = Field(default_factory=list)
+    certificate: Text | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Unit(Schema):
@@ -288,6 +322,8 @@ class Manifest(Versioned):
                 raise ValueError("invalid native unit references")
             if self.recipe.harbor and (not unit.path or not unit.images):
                 raise ValueError("missing Harbor environment")
+            if self.recipe.evalscope and self.recipe.uses_docker and not unit.images:
+                raise ValueError("missing EvalScope sandbox")
             if self.recipe.evalscope and (not unit.samples or not all(unit.samples.values())):
                 raise ValueError("missing EvalScope selection")
         return self

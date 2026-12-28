@@ -243,7 +243,10 @@ def item_rows(folder: Path, spec: Resolved, live: LivePlan) -> Iterator[dict[str
                 valid = grade.complete or (
                     entry.get("grade_validity") == "valid"
                     and index.get("aggregation", {}).get("mode") == "missing"
-                    and grade.reason in ("missing_official_report", None)
+                    and (
+                        index["aggregation"].get("verified_items") is True
+                        or grade.reason in ("missing_official_report", None)
+                    )
                     and not index.get("validation")
                 )
                 if entry.get("fingerprint", sha) != sha:

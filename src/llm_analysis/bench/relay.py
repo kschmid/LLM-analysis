@@ -27,6 +27,13 @@ def compatible(profile: EndpointProfile, gen: Generation, manifest: Manifest) ->
         return
     if manifest.recipe.evalscope and manifest.recipe.evalscope.dataset == "loca_bench_256k":
         raise Invalid("The LOCA batch budget requires its dedicated adapter")
+    if (
+        manifest.recipe.evalscope
+        and manifest.recipe.evalscope.dataset in {"mmmu_pro", "measure_bench"}
+        and profile.deployment
+        and profile.deployment.serving_settings.get("vision") is False
+    ):
+        raise Invalid("Vision is disabled in this deployment")
     authorization(profile)
     options = profile.interface or Interface()
     if not options.count_route and (not profile.omitted_output or gen.published_token_limits):

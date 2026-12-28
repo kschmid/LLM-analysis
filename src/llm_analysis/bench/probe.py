@@ -3,11 +3,16 @@
 Only standard library imports at module scope. No imports across Python environments.
 """
 
+import ast
 import asyncio
+import base64
 import hashlib
 import importlib
+import io
 import json
+import math
 import random
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -99,7 +104,224 @@ def identity(data: Any) -> str:
     ).hexdigest()
 
 
-def evalscope(path: Path, *, attest: bool = False) -> dict:
+def native_target(value: Any) -> Any:
+    values = value if isinstance(value, list) else [value] if value else []
+    return list(dict.fromkeys(t.strip() for t in values if t.strip())) or None
+
+
+def interval_bounds(pair: list) -> tuple[float, float]:
+    if len(pair) != 2:
+        raise ValueError("two bounds required")
+    if all(type(n) in (float, int) and math.isfinite(n) for n in pair):
+        return pair[0], pair[1]
+    if not all(
+        isinstance(s, str) and re.fullmatch(r"[0-9]{1,2}:[0-5][0-9](?::[0-5][0-9])?", s)
+        for s in pair
+    ):
+        raise ValueError("invalid clock range")
+
+    def seconds(s: str) -> int:
+        h, m, *rest = map(int, s.split(":"))
+        return h * 3600 + m * 60 + (rest[0] if rest else 0)
+
+    return seconds(pair[0]), seconds(pair[1])
+
+
+def check_instrument(metadata: dict) -> None:
+    """Do not count a malformed evaluator specification as an incorrect answer."""
+    spec = json.loads(metadata["evaluator_kwargs"])
+    match metadata["evaluator"]:
+        case "interval_matching":
+            intervals = [spec["interval"]]
+        case "multi_interval_matching":
+            intervals = spec["intervals"]
+        case _:
+            raise ValueError("unrecognized MeasureBench evaluator")
+    if not isinstance(intervals, list) or not intervals:
+        raise ValueError("missing expected intervals")
+    for pair in intervals:
+        if not isinstance(pair, list):
+            raise ValueError("invalid instrument interval")
+        low, high = interval_bounds(pair)
+        if low > high:
+            raise ValueError("reversed instrument range")
+    units = spec.get("units", [])
+    if not isinstance(units, list) or not (
+        all(isinstance(t, str) and t.strip() for t in units)
+        or (
+            metadata["evaluator"] == "multi_interval_matching"
+            and len(units) == len(intervals)
+            and all(
+                isinstance(u, list) and all(isinstance(t, str) and t.strip() for t in u)
+                for u in units
+            )
+        )
+    ):
+        raise ValueError("invalid unit annotation")
+
+
+def decode_media(data: bytes) -> None:
+    image_api = importlib.import_module("PIL.Image")
+    with image_api.open(io.BytesIO(data)) as image:
+        image.verify()
+    with image_api.open(io.BytesIO(data)) as image:
+        image.load()
+
+
+def check_media(name: str, record: dict) -> int:
+    images: list[str] = []
+    for msg in record["input"] if isinstance(record["input"], list) else []:
+        content = msg.get("content")
+        if isinstance(content, list):
+            images.extend(p["image"] for p in content if p["type"] == "image")
+    if not images and name in {"measure_bench", "mmmu_pro"}:
+        raise ValueError("expected image data in the rendered prompt")
+    for image in images:
+        header, _, data = image.partition(",")
+        if (
+            not header.startswith("data:image/")
+            or not header.endswith(";base64")
+            or not base64.b64decode(data, validate=True)
+        ):
+            raise ValueError("expected an embedded image in the offline dataset")
+        decode_media(base64.b64decode(data, validate=True))
+    if name == "measure_bench":
+        check_instrument(record["metadata"])
+    return len(images)
+
+
+def raw_media(name: str, benchmark: Any) -> dict[tuple[str, str], int]:
+    """Check selected pre-conversion rows as well as EvalScope's rendered prompts."""
+    if name not in {"measure_bench", "mmmu_pro"}:
+        return {}
+    api = importlib.import_module("evalscope.api.dataset")
+    hub = api.DatasetHub(
+        data_id_or_path=benchmark.dataset_id,
+        data_source=benchmark.dataset_hub,
+        revision=benchmark.dataset_revision,
+        trust_remote=False,
+    )
+    expected: dict[tuple[str, str], int] = {}
+    selected = set(benchmark.subset_list)
+
+    def add(subset: str, item: Any, count: int) -> None:
+        key = (subset, str(item))
+        if item is None or not key[1].strip() or key in expected or not count:
+            raise ValueError("ambiguous vision source identity or missing placeholder")
+        expected[key] = count
+
+    if name == "measure_bench":
+        for subset in selected:
+            with hub.load(subset=benchmark.default_subset, split=subset) as rows:
+                for record in rows.select_columns(["question_id"]):
+                    add(subset, record["question_id"], 1)
+    else:
+        vision = benchmark.dataset_format == "vision"
+        pattern = importlib.import_module(
+            "evalscope.api.benchmark.adapters.vision_language_adapter"
+        ).MEDIA_PLACEHOLDER_PATTERN
+        fields = ["subject", "id"] if vision else ["subject", "id", "question", "options"]
+        with hub.load(subset=benchmark.default_subset, split=benchmark.eval_split) as rows:
+            for record in rows.select_columns(fields):
+                if record["subject"] not in selected:
+                    continue
+                count = 1
+                if not vision:
+                    choices = ast.literal_eval(record["options"])
+                    if not isinstance(choices, list):
+                        raise ValueError("unexpected option list")
+                    parts = [record["question"], *choices]
+                    count = sum(
+                        1 for part in parts for kind, _ in pattern.findall(part) if kind == "image"
+                    )
+                add(record["subject"], record["id"], count)
+    if not expected or {k[0] for k in expected} != selected:
+        raise ValueError("missing vision source records")
+    return expected
+
+
+def match_media(name: str, subset: str, record: dict, expected: dict[tuple[str, str], int]) -> None:
+    actual = check_media(name, record)
+    if name == "mmmu_pro":
+        choices = record.get("choices")
+        target = record.get("target")
+        if (
+            not isinstance(choices, list)
+            or not 2 <= len(choices) <= 26
+            or not all(isinstance(choice, str) and choice.strip() for choice in choices)
+            or not isinstance(target, str)
+            or len(target) != 1
+            or not "A" <= target <= chr(64 + len(choices))
+        ):
+            raise ValueError("invalid answer or choices for MMMU-Pro")
+
+    if name in {"measure_bench", "mmmu_pro"}:
+        field = "question_id" if name == "measure_bench" else "id"
+        key = (subset, str(record["metadata"][field]))
+        if expected.pop(key, None) != actual:
+            raise ValueError("vision sample or image counts changed during rendering")
+
+
+def check_steps(metadata: dict, skipped: list[str]) -> None:
+    problem = metadata["problem_id"]
+    steps = metadata["sub_steps"]
+    if not steps or all(step["step_number"] in skipped for step in steps):
+        raise ValueError("no scored steps")
+    for n, step in enumerate(steps, 1):
+        key = step["step_number"]
+        if key != f"{problem}.{n}":
+            raise ValueError("step IDs disagree with the native cumulative prefix")
+        if key not in skipped:
+            tests = step.get("test_cases")
+            if (
+                not isinstance(tests, list)
+                or not tests
+                or not all(isinstance(t, str) and t.strip() for t in tests)
+            ):
+                raise ValueError("missing step tests")
+
+
+def resolve_sandbox(benchmark: Any, config: Any, *, build: bool) -> dict:
+    public = importlib.import_module("evalscope.api.sandbox")
+    engine = public.resolve_task_engine(config)
+    settings = public.resolve_sandbox_config(benchmark.sandbox_config, config.sandbox)
+    effective = public.build_sandbox_config(engine, settings).model_dump(mode="json")
+    if not (
+        config.sandbox.enabled and config.sandbox.pool_size == 1 and str(engine.value) == "docker"
+    ):
+        raise ValueError("single Docker sandbox required")
+    result = {"settings": effective}
+    if config.datasets[0] == "scicode_verified":
+        spec = benchmark.get_sandbox_image_spec()
+        info = importlib.import_module(
+            "evalscope.benchmarks.scicode_verified.scicode_verified_adapter"
+        )
+        result["name_prefix"] = spec.name_prefix
+        result["skipped"] = list(info.SKIPPED_STEPS)
+        result["environments"] = [label for label, _ in benchmark.grading_envs]
+        result["per_environment_seconds"] = info.ENV_TIMEOUT
+        result["context"] = str(Path(spec.context_dir).resolve().relative_to(Path.cwd()))
+        if (
+            spec.build_args
+            or spec.force_rebuild
+            or Path(spec.dockerfile).resolve() != Path(spec.context_dir).resolve() / "Dockerfile"
+        ):
+            raise ValueError("unrecognized sandbox image inputs")
+        result["context_hash"] = public.hash_build_context(
+            spec.context_dir,
+            cache_key_parts=[public.DockerImageBuilder().builder_version, *spec.cache_key_parts],
+        )
+        if build:
+            image = public.prepare_docker_image(spec)
+            result["built"] = {
+                "tag": image.image_tag,
+                "context_hash": image.context_hash,
+                "reused": image.reused,
+            }
+    return result
+
+
+def evalscope(path: Path, *, attest: bool = False, build: bool = False) -> dict:
     module = importlib.import_module("evalscope")
     registry = importlib.import_module("evalscope.api.registry")
     options = json.loads(path.read_text())
@@ -113,7 +335,14 @@ def evalscope(path: Path, *, attest: bool = False) -> dict:
     random.seed(config.seed)
     importlib.import_module("evalscope.utils.model_utils").seed_everything(config.seed)
     data = benchmark.load_dataset()
+    sandbox = None
+    if name == "scicode_verified":
+        sandbox = resolve_sandbox(benchmark, config, build=build)
+        if build:
+            return sandbox
+    source_media = raw_media(name, benchmark)
     samples = {}
+    problems: list[str] = []
     identities = {}
     proofs: dict[str, list[dict]] = {}
     for subset, items in data.items():
@@ -130,6 +359,16 @@ def evalscope(path: Path, *, attest: bool = False) -> dict:
                 for message in record["input"]:
                     message.pop("id", None)
             record.pop("id", None)
+            match_media(name, subset, record, source_media)
+            if name == "scicode_verified":
+                # EvalScope re-numbers both positions when selecting one problem.
+                record.pop("group_id", None)
+                problem = record["metadata"]["problem_id"]
+                if not isinstance(problem, str) or not problem or problem in problems:
+                    raise ValueError("invalid or duplicate problem identity")
+                assert sandbox is not None
+                check_steps(record["metadata"], sandbox["skipped"])
+                problems.append(problem)
             encoded = json.dumps(record, sort_keys=True, allow_nan=False).encode()
             fingerprints.append(hashlib.sha256(encoded).hexdigest())
             if attest:
@@ -147,15 +386,16 @@ def evalscope(path: Path, *, attest: bool = False) -> dict:
                     {
                         "id": str(item.id),
                         "identity": fingerprints[-1],
-                        "review": identity(
-                            [record["input"], target if isinstance(target, list) else [target]]
-                        ),
+                        "review": identity([record["input"], native_target(target)]),
                         "request": identity(messages),
+                        "metadata": identity(record.get("metadata") or {}),
                     }
                 )
         identities[subset] = fingerprints
+    if source_media:
+        raise ValueError("vision records dropped during rendering")
     if attest:
-        return {"proofs": proofs}
+        return {"proofs": proofs, **({"sandbox": sandbox} if sandbox else {})}
     requested = options["dataset_args"][name].get("subset_list")
     if requested and set(samples) != set(requested):
         raise ValueError("native subset selection changed")
@@ -166,6 +406,8 @@ def evalscope(path: Path, *, attest: bool = False) -> dict:
     resolved["generation_config"] = config.generation_config.model_dump(mode="json")
     return {
         "settings": resolved,
+        **({"problems": problems} if problems else {}),
+        **({"sandbox": sandbox} if sandbox else {}),
         "definition": definition,
         "samples": samples,
         "identities": identities,
@@ -183,15 +425,96 @@ def roster(name: str, ref: str) -> dict:
     }
 
 
+def replay_science(config: Any, source_root: Path) -> dict:
+    """Re-render cumulative prompts through the installed adapter, without model or grader traffic."""
+    name = "scicode_verified"
+    registry = importlib.import_module("evalscope.api.registry")
+    messages = importlib.import_module("evalscope.api.messages")
+    output = importlib.import_module("evalscope.api.model").ModelOutput
+    adapter = registry.get_benchmark(name, config=config)
+    importlib.import_module("evalscope.utils.model_utils").seed_everything(config.seed)
+    datasets = adapter.load_dataset()
+    proofs = {}
+
+    class Answers:
+        def __init__(self, history: list):
+            self.name = config.model
+            self.answers = [
+                messages.ChatMessageAssistant.model_validate(m)
+                for m in history
+                if m["role"] == "assistant"
+            ]
+            self.called: list[int] = []
+
+        def generate(self, *, input: list, tools: Any) -> Any:
+            if tools or len(input) != 1:
+                raise ValueError("unexpected step interface")
+            step = selected[len(self.called)]
+            self.called.append(step)
+            return output.from_content(self.name, self.answers[step].text)
+
+    for subset, items in datasets.items():
+        source = source_root / "predictions" / config.model / (name + "_" + subset + ".jsonl")
+        if not source.exists():
+            continue
+        rows = {str(row["index"]): row for row in map(json.loads, source.read_text().splitlines())}
+        skipped = importlib.import_module(
+            "evalscope.benchmarks.scicode_verified.scicode_verified_adapter"
+        ).SKIPPED_STEPS
+        for item in items:
+            if str(item.id) not in rows:
+                continue
+            row = rows[str(item.id)]
+            selected = [
+                k
+                for k, sub in enumerate(item.metadata["sub_steps"])
+                if sub["step_number"] not in skipped
+            ]
+            answers = Answers(row["messages"])
+            state = adapter.run_inference(answers, item, "results")
+            if answers.called != selected:
+                raise ValueError("unexpected step coverage")
+            transcript = [[m.role, m.text] for m in state.messages]
+            grading = importlib.import_module(
+                "evalscope.benchmarks.scicode_verified.scicode_verified_adapter"
+            )
+            wrapper = grading.OR_WRAPPER.format(
+                b64="PAYLOAD",
+                envs=list(adapter.grading_envs),
+                timeout=grading.ENV_TIMEOUT,
+                workspace=grading.GRADING_WORKSPACE,
+            )
+            body = {
+                "wrapper": identity(wrapper),
+                "metadata": identity(item.metadata),
+                "history": identity(transcript),
+                "scored_steps": selected,
+            }
+            proofs[identity([subset, str(item.id)])] = body
+    return proofs
+
+
 def main() -> None:
     match sys.argv[1:]:
         case ["roster", name, ref]:
             response = roster(name, ref)
         case ["attest", filename]:
             response = evalscope(Path(filename), attest=True)
+        case ["build-sandbox", filename]:
+            response = evalscope(Path(filename), build=True)
+        case ["science-replay", filename, root]:
+            module = importlib.import_module("evalscope")
+            response = replay_science(
+                module.TaskConfig(**json.loads(Path(filename).read_text())), Path(root)
+            )
+        case ["science-units", filename]:
+            response = {
+                "units": [evalscope(Path(f)) for f in json.loads(Path(filename).read_text())]
+            }
         case ["execute", filename]:
             module = importlib.import_module("evalscope")
-            module.run_task(module.TaskConfig(**json.loads(Path(filename).read_text())))
+            options = json.loads(Path(filename).read_text())
+            module.run_task(module.TaskConfig(**options))
             return
         case ["binding", folder]:
             task = importlib.import_module("harbor.models.task.task").Task(Path(folder))

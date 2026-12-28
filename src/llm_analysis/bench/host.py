@@ -155,6 +155,12 @@ def packages(venv: Path, recipe: Recipe, cwd: Path) -> Packages:
         raise Invalid(f"Missing or incompatible {provider} application")
     if provider == "evalscope" and not {"openai", "httpx"}.issubset(versions):
         raise Invalid("Install EvalScope's OpenAI API dependencies")
+    if (
+        provider == "evalscope"
+        and recipe.uses_docker
+        and not {"docker", "ms-enclave"}.issubset(versions)
+    ):
+        raise Invalid("Install EvalScope's Docker sandbox extra")
     cli = venv / "bin" / provider
     if not cli.is_file():
         raise Invalid(f"Missing {provider} CLI")

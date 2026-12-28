@@ -6,7 +6,7 @@ from typing import Any
 
 from ..execution import Work
 from ..files import IntegrityError, Invalid, digest, write_json
-from . import compose, host, images, snapshots
+from . import compose, enclave, host, images, snapshots
 from .models import Locked, Unit, checked_path
 from .qualification import Qualification, check_software, native_limits
 from .relay import compatible, requires_model
@@ -41,7 +41,9 @@ def command(
         args += [str(Path(__file__).with_name("probe.py")), "execute", "job.json"]
     write_json(scratch / "job.json", config, replace=False)
     if m.recipe.evalscope:
-        proofs = host.probe(venv, scratch, "attest", "job.json")["proofs"]
+        actual = host.probe(venv, scratch, "attest", "job.json")
+        proofs = actual["proofs"]
+        enclave.attest(scratch, actual, unit, m)
         if set(proofs) != set(unit.samples) or any(
             [row["id"] for row in rows] != unit.samples[subset]
             or [row["identity"] for row in rows] != unit.native["identities"][subset]

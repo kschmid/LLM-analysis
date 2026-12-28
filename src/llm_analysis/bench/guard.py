@@ -17,7 +17,7 @@ from ..files import IntegrityError, Invalid, canonical, loads, mkdir, now, write
 from . import network
 from .models import Manifest, Unit
 from .namespace import pipe
-from .ownership import OWNER, ROLE, SLICE, Container, object_info, started
+from .ownership import OWNER, ROLE, SLICE, Container, cpu_limit, object_info, started
 from .streams import Peer, Server
 
 SOCKET = Path("/var/run/docker.sock")
@@ -63,7 +63,11 @@ class Guard:
                 options[role] = item
         if not options:
             raise Invalid("Uninitialized image")
-        if "infrastructure/probe" in options and not service:
+        if self.manifest.recipe.evalscope:
+            if len(options) != 1 or service or project:
+                raise Invalid("Ambiguous sandbox ownership")
+            role = next(iter(options))
+        elif "infrastructure/probe" in options and not service:
             role = "infrastructure/probe"
         elif (
             "infrastructure/egress" in options and service == "harbor-docker-egress-control-sidecar"
@@ -97,6 +101,8 @@ class Guard:
             raise Invalid("Explicit alternate cgroup parent")
         if (
             cfg.get("Privileged")
+            # Harbor uses docker run --rm for its short-lived kernel capability probe.
+            or (cfg.get("AutoRemove") and role != "infrastructure/probe")
             or cfg.get("VolumesFrom")
             or cfg.get("Devices")
             or cfg.get("NetworkMode") == "host"
@@ -130,9 +136,22 @@ class Guard:
             if mem and cfg.get("Memory") != mem * 1048576:
                 raise Invalid("Published RAM limit was not applied")
             cpu = component.maximum.cpu_vcpu
-            if cpu and abs((cfg.get("NanoCpus") or 0) / 1e9 - cpu) > 0.001:
+            if cpu and abs((cpu_limit(cfg) or 0) - cpu) > 0.001:
                 raise Invalid("Published CPU limit was not applied")
-        if role != "infrastructure/probe":
+        if self.manifest.recipe.evalscope:
+            if (
+                self.roles
+                or mounts
+                or cfg.get("NetworkMode") != "none"
+                or cfg.get("PortBindings")
+                or cfg.get("PublishAllPorts")
+                or cfg.get("CapAdd")
+                or (request.get("NetworkingConfig") or {}).get("EndpointsConfig")
+            ):
+                raise Invalid("Expected one isolated grading sandbox")
+            self.roles.add(("verifier", role))
+            self.network_bindings.append({"domain": "verifier", "role": role, "mode": "none"})
+        elif role != "infrastructure/probe":
             project = labels[network.PROJECT]
             domain = self.projects[project]
             if (domain, role) in self.roles:
@@ -189,7 +208,14 @@ class Guard:
             if (
                 (method == "PUT" and action == "archive")
                 or (method == "POST" and action not in (None, "archive"))
-                or (method == "DELETE" and not action and role == "infrastructure/probe")
+                or (
+                    method == "DELETE"
+                    and not action
+                    and (
+                        role == "infrastructure/probe"
+                        or (role == "verifier/main" and self.manifest.recipe.evalscope)
+                    )
+                )
             ):
                 return body, role
         match = re.fullmatch(r"/exec/([a-f0-9]+)/(?:start|resize)", path)
@@ -253,6 +279,29 @@ class Guard:
             else:
                 content, role = await asyncio.to_thread(self.authorize, method, path, body)
             item["role"] = role or ""
+            if self.manifest.recipe.evalscope and role == "verifier/main":
+                if method == "PUT" and path.endswith("/archive"):
+                    from .enclave import upload
+
+                    item["script"] = upload(content)
+                if method == "POST" and path.endswith("/exec"):
+                    command = loads(content).get("Cmd") or []
+                    item["scripts"] = re.findall(
+                        r"/tmp/([a-zA-Z0-9._-]+[.]py)\b", " ".join(command)
+                    )
+            if method == "DELETE" and role == "verifier/main" and self.manifest.recipe.evalscope:
+                # ms-enclave can request removal during pool teardown. Keep the stopped
+                # container until its terminal state and the native output are verified.
+                ident = path.split("/")[2]
+                info = await asyncio.to_thread(object_info, "container", ident, self.owner)
+                if info["State"]["Running"]:
+                    from .images import docker
+
+                    await asyncio.to_thread(docker, ["container", "stop", info["Id"]])
+                self.record({**item, "deferred_until_collection": True})
+                await peer.begin(204, "application/json")
+                await peer.finish()
+                return
             if path == "/containers/create":
                 self.save_network()
             if method == "POST" and role == network.EGRESS and path.endswith("/exec"):
@@ -332,7 +381,9 @@ class Guard:
                 )
                 self.sample(container)
                 self.containers[container.id] = container
-            self.record(item)
+            waiting_for_exec = path.endswith("/exec") and status == 201
+            if not waiting_for_exec:
+                self.record(item)
             peer.sent = True
             peer.writer.write(head)
             if status == 101:
@@ -354,6 +405,8 @@ class Guard:
                     elif event is h11.NEED_DATA:
                         raise Invalid("Incomplete exec identity")
                 exec_id = loads(bytes(data))["Id"]
+                item["exec_id"] = exec_id
+                self.record(item)
                 self.executions.add(exec_id)
                 if "transition" in item:
                     prefix = request.target.decode("ascii").split("/containers/", 1)[0]

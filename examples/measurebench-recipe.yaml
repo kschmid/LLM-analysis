@@ -1,0 +1,16 @@
+# Preserve the repository's split metadata and embedded media in the local snapshot.
+definition:
+  provider: evalscope
+  benchmark: meter-check
+  revision: test-1
+  protocol: real-world
+environment:
+  revision: test-1
+  network: {runner: offline}
+venv: evalscope
+platform: linux/amd64
+source:
+  directory: meter-test
+evalscope:
+  dataset: measure_bench
+  subsets: [real_world]

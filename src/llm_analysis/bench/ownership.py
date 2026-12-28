@@ -106,6 +106,17 @@ def object_info(kind: str, ident: str, owner: str) -> dict:
     return data
 
 
+def cpu_limit(cfg: dict) -> float | None:
+    nano = cfg.get("NanoCpus") or 0
+    quota = cfg.get("CpuQuota") or 0
+    period = cfg.get("CpuPeriod") or 100000
+    if quota > 0:
+        if nano or period < 1:
+            raise Invalid("Conflicting Docker CPU controls")
+        return float(quota / period)
+    return float(nano / 1e9) if nano else None
+
+
 def started(ident: str, owner: str, images: set[str]) -> Container:
     data = object_info("container", ident, owner)
     cfg = data["HostConfig"]
@@ -121,7 +132,7 @@ def started(ident: str, owner: str, images: set[str]) -> Container:
         group,
         cfg["Memory"] or None,
         data["Image"],
-        cfg.get("NanoCpus", 0) / 1e9 or None,
+        cpu_limit(cfg),
     )
 
 

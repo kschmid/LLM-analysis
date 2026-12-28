@@ -60,6 +60,7 @@ def test_only_bound_image_and_exact_resource_limits(guard):
         {"Memory": 256 << 20},
         {"NanoCpus": 2000000000},
         {"Privileged": True},
+        {"AutoRemove": True},
         {"Binds": ["/var/run/docker.sock:/tmp/docker"]},
         {"VolumesFrom": ["other"]},
         {"NetworkMode": "host"},
@@ -223,3 +224,13 @@ def test_retry_network_verification_before_stopping_controller(tmp_path, monkeyp
     )
     network.retry(OWNER, tmp_path)
     assert read_json(path)["transitions"][0]["verified"] is True
+
+
+def test_harbor_kernel_probe_can_dispose_only_its_own_diagnostic(guard):
+    guard.unit.images["infrastructure/probe"] = guard.unit.images["agent/main"]
+    request = {"Image": "verified:hello", "HostConfig": {"AutoRemove": True}}
+    assert guard.create(request) == "infrastructure/probe"
+    assert request["HostConfig"]["CgroupParent"] == "benchmarks.slice"
+    assert request["Labels"][ownership.OWNER] == OWNER
+    with pytest.raises(Invalid):
+        guard.create(creation(AutoRemove=True))

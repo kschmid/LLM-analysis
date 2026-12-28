@@ -131,9 +131,9 @@ def space_report(
         "dataset_staging_estimate": peak,
         "sufficient": usable >= peak if peak is not None else (False if usable <= 0 else None),
         "remote_bytes_unknown": not prior and not recipe.source.directory,
-        "additional_image_bytes": None if recipe.harbor else 0,
+        "additional_image_bytes": None if recipe.uses_docker else 0,
     }
-    if recipe.harbor:
+    if recipe.uses_docker:
         from .images import docker
 
         docker_path = Path(docker(["info", "--format", "{{.DockerRootDir}}"]))
@@ -155,9 +155,9 @@ def check_native(
     with tempfile.TemporaryDirectory(dir=stage) as name:
         work = Path(name)
         unpack(cache.location(m.dataset), work / "data", max_bytes=m.bytes)
+        manager = Images(m.recipe.platform, work, False, m.images)
+        manager.selection_only = selection_only
         if m.recipe.harbor:
-            manager = Images(m.recipe.platform, work, False, m.images)
-            manager.selection_only = selection_only
             config, units = harbor.inventory(
                 m.recipe,
                 venv,
@@ -167,7 +167,7 @@ def check_native(
                 m.configuration.get("release"),
             )
         else:
-            config, units = evalscope.inventory(m.recipe, venv, work)
+            config, units = evalscope.inventory(m.recipe, venv, work, manager)
         if digest(config) != digest(m.configuration) or units != m.units:
             raise IntegrityError("Effective native protocol, defaults or task selection changed")
 
@@ -217,7 +217,7 @@ def initialize(
         def recheck() -> None:
             if available(stage, headroom) <= 0:
                 raise Invalid("Dataset staging exhausted the disk reserve")
-            if recipe.harbor:
+            if recipe.uses_docker:
                 from .images import docker
 
                 location = Path(docker(["info", "--format", "{{.DockerRootDir}}"]))
@@ -225,7 +225,7 @@ def initialize(
                     raise Invalid("Docker storage exhausted the disk reserve")
 
         deps = packages(venv, recipe, stage)
-        apps = versions(recipe.platform) if recipe.harbor else {}
+        apps = versions(recipe.platform) if recipe.uses_docker else {}
         if prior and (prior.manifest.packages != deps or prior.manifest.applications != apps):
             raise Conflict("The installed application changed. Validate and initialize a new lock")
         release = prior.manifest.configuration.get("release") if prior else None
@@ -258,11 +258,16 @@ def initialize(
             if missing and apply:
                 # A local build has no registry digest. Require an exact rebuild, never update
                 # a published manifest to whatever a new build happens to produce.
-                if recipe.harbor and any(m.images[k].build for k in missing):
+                if recipe.uses_docker and any(m.images[k].build for k in missing):
                     unpack(cache.location(m.dataset), stage / "data", max_bytes=m.bytes)
                     manager = Images(recipe.platform, stage, True, m.images)
                     manager.recheck = recheck
-                    harbor.inventory(recipe, venv, stage, manager, deps.versions["harbor"], release)
+                    if recipe.harbor:
+                        harbor.inventory(
+                            recipe, venv, stage, manager, deps.versions["harbor"], release
+                        )
+                    else:
+                        evalscope.inventory(recipe, venv, stage, manager)
                     missing = [k for k in missing if not verify_image(m.images[k])]
                 if missing:
                     raise IntegrityError("Cannot restore locked images from this installation")
@@ -294,7 +299,7 @@ def initialize(
                 recipe, venv, stage, images, deps.versions["harbor"], release
             )
         else:
-            config, units = evalscope.inventory(recipe, venv, stage)
+            config, units = evalscope.inventory(recipe, venv, stage, images)
         if images.missing:
             if apply:
                 raise Invalid("Missing infrastructure dependencies")

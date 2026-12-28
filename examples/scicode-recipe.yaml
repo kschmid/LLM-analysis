@@ -1,0 +1,15 @@
+# Synthetic local directory with the two required SciCode-Verified files.
+definition:
+  provider: evalscope
+  benchmark: science-check
+  revision: test-1
+  protocol: official-prompts-or-grading
+environment:
+  revision: test-1
+  network: {runner: offline}
+venv: evalscope-sandbox
+platform: linux/amd64
+source:
+  directory: science-test
+evalscope:
+  dataset: scicode_verified

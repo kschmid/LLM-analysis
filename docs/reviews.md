@@ -34,3 +34,13 @@ Two independent passes checked [execution and recovery](execution.md). The [exec
 All 470 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. In an isolated Debian VM, unmodified EvalScope 1.16.0 and Harbor 0.31.0 completed seven synthetic jobs. Verification checked 1,087 archived files, including evidence for a valid zero. The test covered a loopback model, reference agent, independent verifier, sidecar, restricted egress and local build. Separate runs exercised immediate pause, resume, cancellation, abrupt scheduler loss and restart. Under controlled memory pressure, the agent, sidecar and verifier reached their own RAM limits with zero swap while the VM retained swap. The policy survived reboot. No live benchmark queue or production endpoint participated.
 
 All 119 execution checks passed on emulated ARM64 Linux. Ruff, mypy and the guide example passed. The installed wheel passed the timed plan and the 25-case base measurement, reuse and profile export check.
+
+## EvalScope media and grading 0.4.1
+
+The independent review found gaps in source coverage, native configuration, script attribution, image provenance and recovery from incomplete writes. A second review reproduced an interrupted report that hid four completed zeroes. The final review confirmed the fixes with 125 focused tests and separate recovery probes. [Regression tests](../tests/test_enclave.py) now check source records, embedded media, targets, instrument units and ranges, one problem per sandbox, cumulative prompts, executed step and test selection, script hashes, clocks and both score denominators.
+
+All 583 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The isolated Linux checks used real EvalScope 1.16.0 and ms-enclave 0.0.9 with synthetic data and a loopback model. KINA, MMMU-Pro and MeasureBench completed together. Two independent SciCode-Verified problems produced problem scores of zero and one and step pass rates of 50% and 100%. Rebuilding their prompt evidence from separate copies reproduced both grades without contacting a model. Each original archive verified 66 files.
+
+The seven-job Harbor and EvalScope regression run revealed that the kernel capability probe requires automatic removal. Only that short-lived diagnostic now receives the exception. The restricted task passed its isolated rerun with 162 verified files. Graded containers retain their normal evidence and cleanup checks.
+
+All 230 focused native checks passed on emulated ARM64 Linux. Ruff, mypy, source distribution, installed wheel, scheduler, loopback measurement, reuse, profile export and guide checks passed.

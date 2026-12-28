@@ -19,10 +19,11 @@ from ..outcomes import recover_outcome, seal
 from ..planning import Job
 from ..protocols import Result
 from ..state import Active, evidence_files
-from . import network, ownership, telemetry, verdict
+from . import enclave, network, ownership, telemetry, verdict
 from .attribution import verify_requests
 from .images import docker
 from .models import Locked, Manifest, Unit
+from .qualification import Qualification
 from .relay import requires_model
 
 
@@ -253,7 +254,14 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
     return seal(active, job, native, selected, observations)
 
 
-def finish(root: Path, active: Active, job: Job, native: Path, scratch: Path) -> Outcome | None:
+def finish(
+    root: Path,
+    active: Active,
+    job: Job,
+    native: Path,
+    scratch: Path,
+    runtime: Qualification | None = None,
+) -> Outcome | None:
     """A missing or corrupt seal must never release the reservation or trigger deletion."""
     try:
         owner = ownership.owner_id(root, active.id)
@@ -271,6 +279,21 @@ def finish(root: Path, active: Active, job: Job, native: Path, scratch: Path) ->
                 network.retry(owner, native)
                 quiesce(owner, native)
             preserve(scratch, native)
+            spec = locked.manifest.recipe.evalscope
+            if runtime and spec and spec.dataset == "scicode_verified":
+                pair = runtime.workspace.prepared.get(job.benchmark)
+                if pair and pair[0].sha256 == locked.sha256:
+                    try:
+                        enclave.replay(
+                            native,
+                            locked,
+                            locked.manifest.units[job.task],
+                            runtime.datasets,
+                            pair[1],
+                            scratch,
+                        )
+                    except (CoreError, ValueError, OSError, KeyError) as error:
+                        write_json(native / "replay-error.json", {"reason": type(error).__name__})
             collect(native, active, job, locked)
             outcome = recover_outcome(active, job, native)
             if not outcome:

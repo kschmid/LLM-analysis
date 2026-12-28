@@ -729,3 +729,146 @@ def test_missing_alias_only_blocks_its_own_selection(native, monkeypatch):
     for entry in make().prepare(plan, "test").jobs:
         assert "unverified_installation/suite/changed installation" in entry["reason"]
         assert "missing_image/" not in entry["reason"]
+
+
+@pytest.mark.parametrize("event", ["torn", "incomplete", "transient", "fractional", "cancelled"])
+def test_failed_episode_keeps_only_verified_rows(native, event):
+    import csv
+
+    _, work, _, make, pid = native
+    scratch = stage(native)
+    report = next((scratch / "results/reports").rglob("*.json"))
+    if event not in ("incomplete", "fractional"):
+        report.unlink()
+    path = next((scratch / "results/reviews").rglob("*blue.jsonl"))
+    first, last = path.read_text().splitlines()
+    if event in ("transient", "cancelled"):
+        file = work.native / "requests/000004.json"
+        write_json(
+            file,
+            {
+                "call": 4,
+                "status": 503,
+                "faults": ["transient" if event == "transient" else "cancelled_request"],
+            },
+        )
+        if event == "cancelled":
+            write_json(work.native / "end.json", {"interrupted": True})
+    elif event == "torn":
+        path.write_text(first + "\n" + last[:13])
+    else:
+        row = json.loads(last)
+        score = row["sample_score"]["score"]
+        if event == "incomplete":
+            score["metadata"] = {"execution_incomplete": True}
+        else:
+            score["value"]["accuracy"] = 0.5
+        path.write_text(first + "\n" + json.dumps(row) + "\n")
+    with make().ownership() as engine:
+        if event == "transient":
+            # The retry is still queued. Archive the interrupted run by cancelling it.
+            assert pid in engine.plans
+            engine.control("cancel", pid)
+        archive = engine.archive.folder(pid)
+        engine.archive.verify(pid)
+        with (archive / "items.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        assert len(rows) == 4
+        assert {r["item_id"] for r in rows if r["grade_validity"] == "valid"} == {
+            "red/0",
+            "red/1",
+            "blue/0",
+        }
+        for row in rows:
+            if row["item_id"] == "blue/1":
+                assert row["score"] == ""
+            else:
+                assert float(row["score"]) == 0.0
+        with (archive / "results.csv").open() as stream:
+            result = next(csv.DictReader(stream))
+        assert result["score"] == "" and result["grade_validity"] != "valid"
+
+
+@pytest.mark.parametrize("bad", ["missing", "extra", "count"])
+def test_native_subset_accounting_is_checked(native, bad):
+    runner, work, *_ = native
+    scratch = stage(native)
+    report = next((scratch / "results/reports").rglob("*.json"))
+    data = read_json(report)
+    subsets = {k: {"requested": 2, "succeeded": 2, "errored": 0} for k in ("red", "blue")}
+    if bad == "extra":
+        subsets["yellow"] = dict(subsets["red"])
+    if bad == "missing":
+        del subsets["blue"]
+    if bad == "count":
+        subsets["blue"]["errored"] = 1
+    data["execution_summary"]["subsets"] = subsets
+    write_json(report, data)
+    result = runner.recover(work.active, work.job, work.native).result
+    assert not result.complete and result.reason == "incomplete_official_coverage"
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        "broken_report",
+        "torn_report",
+        "unavailable_metric",
+        "no_primary",
+        "missing_value",
+        "truncated_review",
+        "transient",
+        "wrong_report",
+        "two_reports",
+        "duplicate",
+    ],
+)
+def test_disputed_report_preserves_only_attributable_items(native, event):
+    _, work, lock, *_ = native
+    scratch = stage(native)
+    root = scratch / "results"
+    report = next((root / "reports").rglob("*.json"))
+    path = next((root / "reviews").rglob("*blue.jsonl"))
+    first, last = path.read_text().splitlines()
+    data = read_json(report)
+    count = 4
+    if event == "broken_report":
+        report.write_bytes(b"")
+    elif event == "torn_report":
+        report.write_bytes(report.read_bytes()[:98])
+    elif event == "wrong_report":
+        write_json(report, {**data, "dataset_name": "elsewhere"})
+        count = 0
+    elif event == "two_reports":
+        write_json(report.with_name("another.json"), data)
+        count = 0
+    elif event == "duplicate":
+        path.write_text(first + "\n" + first + "\n")
+        count = 0
+    elif event == "unavailable_metric":
+        write_json(report, {**data, "primary_metric_unavailable_reason": "incomplete"})
+    elif event == "no_primary":
+        data.pop("primary_metric_identity")
+        data["execution_summary"]["incomplete"] = True
+        write_json(report, data)
+    elif event == "missing_value":
+        count = 3
+        row = json.loads(last)
+        row["sample_score"]["score"].pop("value")
+        path.write_text(first + "\n" + json.dumps(row) + "\n")
+    elif event == "truncated_review":
+        count = 3
+        path.write_text(first + "\n" + last[:20])
+    elif event == "transient":
+        count = 3
+        write_json(
+            work.native / "requests/000004.json",
+            {"call": 4, "status": 503, "faults": ["transient"]},
+        )
+    root.rename(work.native / "results")
+    record = verdict.grade(work.native, lock.manifest, lock.manifest.units["all"])
+    assert record.result.score is None and not record.result.complete
+    assert len(record.items) == count
+    assert all(
+        item.get("grade_validity") == "valid" and item["score"] == 0 for item in record.items
+    )

@@ -6,7 +6,9 @@ from typing import Any
 from ..config import Requirements, WorkerRequirements
 from ..files import Invalid, digest, write_json
 from ..protocols import Task
+from . import enclave
 from .host import native_arch, probe
+from .images import Images
 from .models import Recipe, Unit, check_model_options
 
 MODEL = "llm-analysis"
@@ -33,6 +35,16 @@ def options(recipe: Recipe, subsets: list[str] | None = None) -> dict[str, Any]:
         "work_dir": "results",
         "no_timestamp": True,
     }
+    if recipe.uses_docker:
+        opts["sandbox"] = enclave.options()
+        extra = args.get("extra_params", {})
+        if (
+            extra.get("grading_envs", "or") != "or"
+            or extra.get("prompt_mode", "official") != "official"
+        ):
+            raise Invalid(
+                "Only official SciCode prompts and both grading environments are supported"
+            )
     gen = definition.generation
     settings = gen.model_dump(include={"seed", "top_p", "temperature"}, exclude_none=True)
     if settings:
@@ -59,14 +71,18 @@ def options(recipe: Recipe, subsets: list[str] | None = None) -> dict[str, Any]:
     return opts
 
 
-def inventory(recipe: Recipe, venv: Path, stage: Path) -> tuple[dict, dict[str, Unit]]:
+def inventory(
+    recipe: Recipe, venv: Path, stage: Path, manager: Images | None = None
+) -> tuple[dict, dict[str, Unit]]:
     spec = recipe.evalscope
     assert spec
 
     def resolve(subsets: list[str] | None = None) -> dict:
         requested = options(recipe, subsets)
         write_json(stage / "options.json", requested)
-        reply = probe(venv, stage, "evalscope", "options.json")
+        return check(requested, probe(venv, stage, "evalscope", "options.json"))
+
+    def check(requested: dict, reply: dict) -> dict:
         settings = reply["settings"]
         if (
             settings.get("datasets") != [spec.dataset]
@@ -102,7 +118,9 @@ def inventory(recipe: Recipe, venv: Path, stage: Path) -> tuple[dict, dict[str, 
         ):
             raise Invalid("Missing scorer version or per-sample evidence")
         modes = reply["definition"].get("execution_environments")
-        if reply["definition"].get("sandbox_config") or (modes and "host" not in modes):
+        if not recipe.uses_docker and (
+            reply["definition"].get("sandbox_config") or (modes and "host" not in modes)
+        ):
             raise Invalid("This registry entry requires a prepared sandbox")
         reply["requested"] = requested
         return reply
@@ -112,27 +130,78 @@ def inventory(recipe: Recipe, venv: Path, stage: Path) -> tuple[dict, dict[str, 
     if not samples or (spec.subsets and set(samples) != set(spec.subsets)):
         raise Invalid("EvalScope did not resolve the requested selection")
     units = {}
-    for name in list(samples) if spec.split_subsets else ["all"]:
-        data = resolve([name]) if spec.split_subsets else whole
-        if spec.split_subsets and (
-            data["samples"] != {name: samples[name]}
-            or data["identities"] != {name: whole["identities"][name]}
+    groups: dict[str, dict] = {}
+    if spec.dataset == "scicode_verified":
+        ids = whole.get("problems") or []
+        wanted = spec.dataset_args.get("extra_params", {}).get("problem_ids")
+        if (
+            not ids
+            or len(ids) != len(set(ids))
+            or set(samples) != {"default"}
+            or len(ids) != len(samples["default"])
+            or (wanted and set(ids) != set(wanted))
         ):
-            raise Invalid("Subset ID mapping changed under selection")
+            raise Invalid("Native SciCode problem selection differs from the request")
+        configs = []
+        files = []
+        for i, problem in enumerate(ids):
+            cfg = options(recipe)
+            args = cfg["dataset_args"][spec.dataset]
+            args["extra_params"] = {**args.get("extra_params", {}), "problem_ids": [problem]}
+            filename = f"problem-{i}.json"
+            write_json(stage / filename, cfg)
+            files.append(filename)
+            configs.append(cfg)
+        write_json(stage / "selections.json", files)
+        replies = probe(venv, stage, "science-units", "selections.json")["units"]
+        if len(replies) != len(ids):
+            raise Invalid("Incomplete problem roster")
+        for i, problem in enumerate(ids):
+            data = check(configs[i], replies[i])
+            if (
+                data.get("problems") != [problem]
+                or data.get("sandbox") != whole.get("sandbox")
+                or data["identities"] != {"default": [whole["identities"]["default"][i]]}
+            ):
+                raise Invalid("Single problem selection changed the native input")
+            groups[problem] = data
+    elif spec.split_subsets:
+        for name in samples:
+            data = resolve([name])
+            if data["samples"] != {name: samples[name]} or data["identities"] != {
+                name: whole["identities"][name]
+            }:
+                raise Invalid("Subset ID mapping changed under selection")
+            groups[name] = data
+    else:
+        groups["all"] = whole
+    sandbox = None
+    for name, data in groups.items():
+        requirements = Requirements(
+            worker=WorkerRequirements(os="linux", arch=native_arch(recipe.platform))
+        )
+        images: dict[str, str] = {}
+        network = {"runner": {"mode": "offline", "source": "network_namespace"}}
+        if recipe.uses_docker:
+            if not manager:
+                raise Invalid("Initialize the sandbox with a Docker image inventory")
+            if sandbox is None:
+                sandbox = enclave.resolve(recipe, data, venv, manager)
+            requirements, images, policy = sandbox
+            network.update(policy)
         task = Task(
             id=name,
             checksum=digest(data),
-            timed=bool(data["settings"].get("timeout")),
+            timed=bool(data["settings"].get("timeout")) or bool(images),
             llm_activity="high" if spec.dataset == "loca_bench_256k" else "unknown",
-            requirements=Requirements(
-                worker=WorkerRequirements(os="linux", arch=native_arch(recipe.platform))
-            ),
+            requirements=requirements,
         )
         units[name] = Unit(
             task=task,
             native={k: v for k, v in data.items() if k != "samples"},
             samples=data["samples"],
-            network={"runner": {"mode": "offline", "source": "network_namespace"}},
+            network=network,
+            images=images,
         )
     return {
         "dataset": spec.dataset,

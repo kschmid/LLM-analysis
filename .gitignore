@@ -74,3 +74,5 @@ dist/
 !/examples/prepared-plan.yaml
 !/examples/prepared-worker.yaml
 /.trials/
+!/examples/scicode-recipe.yaml
+!/examples/measurebench-recipe.yaml

@@ -18,7 +18,7 @@ def message(text: Any) -> str:
     if isinstance(text, list) and all(
         isinstance(item, dict) and item.get("type") in ("text", "reasoning") for item in text
     ):
-        return "".join(str(item["text"]) for item in text if item["type"] == "text")
+        return "\n".join(str(item["text"]) for item in text if item["type"] == "text")
     raise Invalid("Unrecognized message content")
 
 
@@ -36,7 +36,7 @@ def wire_key(row: dict) -> str:
     for packet in row["response"]:
         for choice in packet.get("choices", []):
             body = choice.get("message") or choice.get("delta") or {}
-            text = body.get("content")
+            text = body.get("refusal") or body.get("content")
             if text is not None:
                 tokens.append(message(text))
     return digest([digest(row["parameters"]["messages"]), "".join(tokens)])
@@ -69,6 +69,18 @@ class SingleTurn:
             frozen["id"] != str(row["index"])
             or frozen["identity"] != identity
             or frozen["review"] != digest([messages, row["target"]])
+            or (
+                "metadata" in frozen
+                and (
+                    digest(prediction.get("metadata") or {}) != frozen["metadata"]
+                    or digest(row["sample_score"].get("sample_metadata") or {})
+                    != frozen["metadata"]
+                )
+            )
+            or (
+                "metadata" in frozen
+                and row["sample_score"]["score"].get("prediction") != message(response["content"])
+            )
             or response["role"] != "assistant"
             or len(choices) != 1
             or choices[0]["message"] != response
