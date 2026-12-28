@@ -15,9 +15,16 @@ Both subsystems share measurement records and offline comparison. Comparisons us
 
 ## Example configurations
 
-These synthetic YAML files illustrate the proposed configuration format. The domains are placeholders and the benchmark is fictional. No live service or local installation is required to read the examples.
+These synthetic YAML files illustrate the proposed configuration format. The domains are placeholders and the benchmarks are fictional. No live service or local installation is required to read the examples.
 
 - **A** · The [hosted endpoint profile](examples/hosted.yaml) declares 65,536 tokens for one request and 16,384 per request at six concurrent requests. A CPU-only client can probe these boundaries.
-- **B** · The [execution plan](examples/plan.yaml) assigns one draw to the same endpoint. The [worker inventory](examples/workers.yaml) offers ARM64 and x86-64 hosts. Only worker-b meets the [benchmark definition](examples/benchmark.yaml) because its verifier requires x86-64. Removing worker-b blocks this draw and leaves other work eligible.
+- **B** · Start with [one task](examples/single-task.yaml) or a [mixed plan](examples/plan.yaml) that repeats a whole benchmark twice and two selected tasks four times each. The scheduler uses a separate [worker inventory](examples/workers.yaml). Only worker-b meets the [native verifier requirements](examples/benchmark.yaml). Either worker can run the [text tasks](examples/text-benchmark.yaml).
+
+The examples assume both definitions are registered under their `benchmark` names and the endpoint profile under `demo-hosted`. Preview the [execution plan](architecture/B-ESTABLISHED-BENCHMARKING.md#3-execution-planning) first. Add `--apply` to submit and `--wait` to block until completion.
+
+```sh
+llm-analysis submit examples/plan.yaml --endpoint demo-hosted
+llm-analysis submit examples/plan.yaml --endpoint demo-hosted --apply --wait
+```
 
 See [Acknowledgements](ACKNOWLEDGMENTS.md) for the external projects behind the proposed integrations.

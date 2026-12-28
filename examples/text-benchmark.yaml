@@ -1,0 +1,5 @@
+# Fictional protocol with individually selectable text tasks.
+provider: example-provider
+benchmark: example-text
+revision: demo-1
+protocol: https://benchmarks.example.invalid/text/demo-1/protocol

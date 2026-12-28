@@ -1,0 +1,3 @@
+benchmarks:
+  - name: example-text
+    tasks: [short-answer]

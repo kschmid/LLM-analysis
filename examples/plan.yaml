@@ -1,7 +1,9 @@
-# Explicit assignment for B. The coordinator may run on either architecture.
-inventory: workers.yaml
-assignments:
-  - definition: benchmark.yaml
-    endpoint_profile: hosted.yaml
-    eligible_workers: [worker-a, worker-b]
-    draws: 1
+# Run the whole first benchmark and two tasks from the second.
+benchmarks:
+  - name: example-native-verifier
+    repetitions: 2
+    parallelism: 3
+  - name: example-text
+    tasks: [short-answer, extract-date]
+    repetitions: 4
+    parallelism: 2

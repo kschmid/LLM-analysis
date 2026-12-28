@@ -65,16 +65,7 @@ See the [acknowledgements](../ACKNOWLEDGMENTS.md) for the upstream projects that
 
 Provide **one standard measurement profile** with configurable parameters, category selection and saved overrides. Record the fully resolved values and their version. Keep this distinct from the system profile and evaluation policy. No separate quick, standard and extensive presets are required.
 
-Illustrative interface, with command names still open:
-
-```sh
-llm-analysis characterize --endpoint A --profile A.yaml --verify --write-profile A-verified.yaml
-llm-analysis plan --profile A-verified.yaml --protocol standard --out plan-A
-llm-analysis measure --endpoint A --plan plan-A --out run-A
-llm-analysis measure --endpoint B --replay run-A --out run-B
-llm-analysis compare run-A run-B --out comparison-AB
-llm-analysis report comparison-AB --policy optimization
-```
+A and B use the same [submission and scheduling interface](B-ESTABLISHED-BENCHMARKING.md#3-execution-planning). A executes measurements in strict order. B allows resource-aware reordering. Analysis and visualization consume saved records independently. Their command syntax remains open.
 
 Replay checks the target's validated limits and capabilities first. Preserve compatible original inputs exactly. Record unsupported requests explicitly. A changed input or newly selected point belongs to a supplemental plan. Comparing or changing policy requires no inference or live credentials.
 
@@ -175,7 +166,7 @@ Passing these checks establishes agreement on tested cases. It cannot guarantee 
 ## 7. Implementation handover and acceptance tests
 
 
-Preserve explicit assignments, shared resource reservations, routing among identical replicas, one endpoint per multi-turn trial and immutable deployment identity for a draw. Keep locked images, no sandbox swap, startup recovery and evidence verification before cleanup. Preserve completed grades. Cancelled ungraded attempts require fresh trials. Keep all attempts and distinguish valid zeros from missing grades.
+Use a separate plan per endpoint, including identical replicas. Coordinate shared resource reservations across plans and preserve deployment identity throughout each repetition. Keep locked images, no sandbox swap, startup recovery and evidence verification before cleanup. Preserve completed grades. Cancelled ungraded attempts require fresh trials. Keep all attempts and distinguish valid zeros from missing grades.
 
 Suggested delivery order and acceptance criteria:
 
