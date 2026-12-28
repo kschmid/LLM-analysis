@@ -15,6 +15,9 @@ from llm_analysis.protocols import Result
 INPUTS = {
     "installation": "installation",
     "harbor-recipe": "recipe",
+    "prepared-plan": "plan",
+    "prepared-endpoint": "endpoint",
+    "prepared-worker": "inventory",
     "evalscope-recipe": "recipe",
     "workers": "inventory",
     "hosted": "endpoint",

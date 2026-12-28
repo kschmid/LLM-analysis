@@ -7,57 +7,18 @@ import httpx
 
 from ..config import Interface, Point
 from ..execution import Outcome, Work
-from ..files import IntegrityError, Invalid, digest, file_digest, read_json, write_json
-from ..planning import Job
+from ..files import Invalid, digest, file_digest, read_json, write_json
+from ..outcomes import commit_outcome
 from ..protocols import Result
-from ..state import Active, evidence_files
+from ..transport import Connection
 from .corpus import Codec, Corpus, generate, preserve
 from .evidence import Journal
 from .replay import replay, source_attempt
 from .session import Session
 from .settings import BASE, VERSION
-from .transport import Connection
 
 if TYPE_CHECKING:
     from ..installation import Workspace
-
-
-def commit_outcome(work: Work, result: Result) -> Outcome:
-    files = evidence_files(work.native)
-    record = {
-        "attempt_id": work.active.id,
-        "job_id": work.job.id,
-        "identity": work.job.identity,
-        "result": result.model_dump(),
-        "index": file_digest(work.native / "index.json"),
-        "files": files,
-    }
-    write_json(work.native / "outcome.json", {**record, "_sha256": digest(record)}, replace=False)
-    return Outcome(
-        result, files={**files, "outcome.json": file_digest(work.native / "outcome.json")}
-    )
-
-
-def recover_outcome(active: Active, job: Job, native: Path) -> Outcome | None:
-    path = native / "outcome.json"
-    if not path.exists():
-        return None
-    data = read_json(path)
-    checksum = data.pop("_sha256", None)
-    files = evidence_files(native)
-    files.pop("outcome.json")
-    if (
-        checksum != digest(data)
-        or data["attempt_id"] != active.id
-        or data["job_id"] != job.id
-        or data["identity"] != job.identity
-        or data["index"] != file_digest(native / "index.json")
-        or files != data.get("files")
-    ):
-        raise IntegrityError("Recovered outcome differs from the original job")
-    return Outcome(
-        Result.model_validate(data["result"]), files={**files, "outcome.json": file_digest(path)}
-    )
 
 
 class BaseRunner:

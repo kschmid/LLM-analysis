@@ -135,6 +135,10 @@ def _workers(engine: Scheduler) -> list[dict]:
         held = reserved([a.claim for a in engine.running if a.claim.worker == worker.id])
         free = remaining(worker, engine.workspace.resources, held, sample)
         row: dict[str, Any] = {"id": worker.id, "pressure": sample.pressure, "stale": sample.stale}
+        if sample.qualification_errors:
+            row["unverified_installations"] = sample.qualification_errors
+        if any(sample.absent.values()):
+            row["missing_images"] = {k: v for k, v in sample.absent.items() if v}
         for key in METRICS:
             row[key] = {
                 "available": None if sample.stale else getattr(free, key),

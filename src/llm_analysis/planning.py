@@ -69,6 +69,7 @@ class Job(Versioned):
     sources: dict[str, Name]
     retry_allowed: bool
     timeout_seconds: Positive | None = None
+    staging_mib: int = Field(default=0, ge=0, exclude_if=lambda n: n == 0)
 
     @property
     def isolation_reason(self) -> str | None:
@@ -415,6 +416,12 @@ def resolve(
                             else "benchmark",
                         },
                         timeout_seconds=bm.task_timeout_seconds,
+                        # Each native CLI is an independent runner. Reserve the full packed
+                        # size as a conservative staging bound, even for one selected task.
+                        staging_mib=(workspace.prepared[name][0].manifest.bytes + 1048575)
+                        // 1048576
+                        if name in workspace.prepared
+                        else 0,
                     )
                 )
     return Resolved(

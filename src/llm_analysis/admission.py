@@ -60,8 +60,8 @@ def placements(
         from importlib.util import find_spec
         from pathlib import Path
 
-        from .base.transport import authorization
         from .files import file_digest
+        from .transport import authorization
 
         endpoint = workspace.profile(spec.endpoint_id)
         try:
@@ -96,8 +96,25 @@ def placements(
                 frozen = workspace.prepared[job.benchmark][0]
                 if frozen.sha256 not in samples[worker.id].qualified:
                     failure = "unverified_installation/" + job.benchmark
+                    if job.benchmark in samples[worker.id].qualification_errors:
+                        failure += "/" + samples[worker.id].qualification_errors[job.benchmark]
+                if job.task in samples[worker.id].absent.get(frozen.sha256, {}):
+                    failure = "missing_image/" + samples[worker.id].absent[frozen.sha256][job.task]
+                if failure is None:
+                    from .bench.qualification import native_limits
+                    from .bench.relay import compatible
+
+                    try:
+                        native_limits(frozen, job.task, job.requirements)
+                        compatible(
+                            workspace.profile(spec.endpoint_id), job.generation, frozen.manifest
+                        )
+                    except Invalid as exc:
+                        failure = "incompatible_endpoint/" + str(exc)
                 selected = frozen.manifest.refs(job.task)
             for image in selected:
+                if failure is not None:
+                    break
                 if not compatible_platform(worker, image.platform):
                     failure = f"image_platform/{image.platform}"
                     break
@@ -175,7 +192,13 @@ def preview(
     active_plan: str | None = None,
 ) -> Preview:
     idle = {
-        key: Sample(used=zero(), images=samples[key].images, qualified=samples[key].qualified)
+        key: Sample(
+            used=zero(),
+            images=samples[key].images,
+            qualified=samples[key].qualified,
+            absent=samples[key].absent,
+            qualification_errors=samples[key].qualification_errors,
+        )
         for key in workspace.workers
     }
     entries = []

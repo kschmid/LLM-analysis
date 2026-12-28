@@ -1,0 +1,10 @@
+# Exemplary worker ceiling and capabilities. Check these on the actual native worker.
+resource_policy: resources.yaml
+recovery_policy: recovery.yaml
+storage_policy: storage.yaml
+workers:
+  - id: local
+    os: native
+    arch: native
+    capacity: {cpu_vcpu: 8, memory_mib: 24576, disk_mib: 102400}
+    capabilities: [docker]

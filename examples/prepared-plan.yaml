@@ -1,0 +1,4 @@
+# One synthetic multiple-choice draw using the prepared EvalScope subset.
+benchmarks:
+  - name: local-choice-smoke
+    tasks: [all]

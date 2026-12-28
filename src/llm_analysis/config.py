@@ -209,6 +209,7 @@ class EndpointProfile(Versioned):
     reasoning_effort: Name | None = None
     supports_effort: bool = True
     output_ceiling: Positive | None = None
+    omitted_output: Literal["uses_remaining_context"] | None = None
 
     @model_validator(mode="after")
     def unique_points(self) -> Self:
@@ -259,6 +260,7 @@ class EndpointProfile(Versioned):
             ),
             "supports_effort": self.supports_effort,
             "output_ceiling": self.output_ceiling,
+            **({"omitted_output": self.omitted_output} if self.omitted_output else {}),
         }
 
 

@@ -130,21 +130,7 @@ class Scheduler:
                         raise IntegrityError("Recovered receipt conflicts with reservation")
                     self._consume(progress, receipt)
                 elif self.confirmed_stopped(active):
-                    native = self.store.native(active)
-                    job = self.jobs[active.claim.job]
-                    if not native.is_dir() or native.is_symlink():
-                        raise IntegrityError("Lost in-flight attempt evidence directory")
-                    recovered = self.recover(active, job, native) if self.recover else None
-                    if recovered is None:
-                        recovered = Outcome(
-                            Result(
-                                grade_validity="ungraded",
-                                category="infrastructure_failure",
-                                reason="scheduler_interrupted",
-                                retryable=True,
-                            )
-                        )
-                    self._consume(progress, self._record(active, recovered))
+                    self._consume(progress, self._interrupted(active))
                 else:
                     progress.blocked = "uncertain_ownership"
             self._validate_recovery(live)
@@ -152,6 +138,43 @@ class Scheduler:
         self.archive.persist_incidents(self.snapshot.incidents)
         self.archive.reconcile_staging(self.store, set(self.plans))
         self.archive.rebuild()
+
+    def _interrupted(self, active: Active) -> Receipt:
+        native = self.store.native(active)
+        job = self.jobs[active.claim.job]
+        if not native.is_dir() or native.is_symlink():
+            raise IntegrityError("Lost in-flight attempt evidence directory")
+        recovered = self.recover(active, job, native) if self.recover else None
+        if recovered is None:
+            recovered = Outcome(
+                Result(
+                    grade_validity="ungraded",
+                    category="infrastructure_failure",
+                    reason="scheduler_interrupted",
+                    retryable=True,
+                )
+            )
+        return self._record(active, recovered)
+
+    def reconcile(self) -> None:
+        """A child can outlive the previous scheduler briefly. Its lease is authoritative."""
+        self._check()
+        for live in list(self.plans.values()):
+            if live.blocked != "uncertain_ownership":
+                continue
+            changed = False
+            for progress in live.jobs.values():
+                active = progress.active
+                if (
+                    active
+                    and progress.blocked == "uncertain_ownership"
+                    and self.confirmed_stopped(active)
+                ):
+                    self._consume(progress, self._interrupted(active))
+                    changed = True
+            if changed:
+                self._validate_recovery(live)
+                self._settle(live)
 
     def _validate_recovery(self, live: LivePlan) -> None:
         if any(p.blocked == "uncertain_ownership" for p in live.jobs.values()):

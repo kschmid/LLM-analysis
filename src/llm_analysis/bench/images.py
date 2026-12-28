@@ -172,6 +172,9 @@ class Images:
     def __init__(
         self, target: Platform, stage: Path, apply: bool, prior: dict[str, Image] | None = None
     ):
+        # A selection-only replay reads immutable metadata. Worker qualification
+        # subsequently checks every service's actual image before placement.
+        self.selection_only = False
         self.prior = prior
         self.target = target
         self.stage = stage
@@ -220,7 +223,7 @@ class Images:
             return key
         if self.prior is not None:
             locked = self.prior.get(key)
-            if not locked or not verify_image(locked):
+            if not locked or (not self.selection_only and not verify_image(locked)):
                 raise IntegrityError("Cannot rebuild from a different or unavailable base")
             self.items[key] = locked
             return key
@@ -243,6 +246,9 @@ class Images:
         for base in parents(file, args, self.target):
             key = self.fetch(base)
             if key in self.items:
+                if self.selection_only and self.prior is not None:
+                    bases.append(f"{base}={self.items[key].id}")
+                    continue
                 original = (
                     inspect(base) if not self.prior or self.apply else inspect(self.items[key].id)
                 )
@@ -272,6 +278,9 @@ class Images:
         if self.prior is not None and alias not in self.prior:
             raise IntegrityError("Build inputs differ from the saved manifest")
         if alias in self.items:
+            return alias
+        if self.selection_only and self.prior is not None:
+            self.items[alias] = self.prior[alias]
             return alias
         data = inspect(alias)
         if data is None:
@@ -328,7 +337,9 @@ class Images:
                 for key, item in self.prior.items()
                 if item.alias.startswith(helper["sidecar"] + "--")
             ]
-            if len(known) != 1 or not verify_image(self.prior[known[0]]):
+            if len(known) != 1 or (
+                not self.selection_only and not verify_image(self.prior[known[0]])
+            ):
                 raise Invalid("Cannot verify locked network helper")
             refs["infrastructure/egress"] = known[0]
             return refs

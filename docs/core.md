@@ -6,7 +6,7 @@ This guide covers the working interfaces. The [architecture](../architecture/LLM
 
 `--root DIR` selects storage. It defaults to `LLM_ANALYSIS_ROOT` or `local`. `--config FILE` selects an installation, defaulting to `LLM_ANALYSIS_CONFIG` or `ROOT/installation.yaml`. Put these global options before the subcommand. Resolve all file references relative to the file containing the reference. The serving scheduler owns its installation settings and revalidates submissions. Restart it to load changed files.
 
-1. [Installation](../examples/installation.yaml) connects endpoint declarations, definitions, a worker inventory and initialized task lists. For real integrations use `suites` with one `suite` document per definition. `fixtures` is reserved for offline examples.
+1. [Installation](../examples/installation.yaml) connects endpoint declarations, definitions, a worker inventory and initialized task lists. Use [`prepared`](execution.md) for a verified external application and a pinned dataset. The `suites` field accepts one `suite` document per definition for a custom executor. Reserve `fixtures` for offline examples.
 2. [Workers](../examples/workers.yaml) select resource, environment, recovery and storage policies. The sample hosts and capacity readings are simulated. The [hosted endpoint](../examples/hosted.yaml) declares two operating points. No inference probe is made.
 3. [Plans](../examples/plan.yaml) select whole benchmarks, tasks, repetitions and entry concurrency. [Measurements](../examples/measurements.yaml) use strict order. A single plan cannot mix the two modes.
 4. Effective reasoning effort comes from the CLI, plan entry, endpoint, benchmark or installation in that priority order. Unsupported explicit effort is rejected. Other generation settings belong to the definition. `request_window` in [generation.py](../src/llm_analysis/generation.py) requires a fully formatted token count and the actual concurrency. Its allowance respects context, server ceiling and published limits. The runner must record each window and advance the charged task and episode counts. A zero allowance means the request cannot generate more tokens.
@@ -74,7 +74,7 @@ Preview validates the plan without writing state. `--apply` persists work before
 
 ## Runner integration
 
-`Scheduler` has one owner. Call its methods serially. `SchedulerService` hosts this same scheduler over a local socket with an async runner. The CLI's `serve` command uses `LocalService`, which accepts only the offline fixture harness. Framework and model adapters can embed `SchedulerService(engine, run)`. Supply a stable executor ID, genuine resource samples and a callable returning an `Outcome`. The core has no plugin loader.
+`Scheduler` has one owner. Call its methods serially. `SchedulerService` hosts this same scheduler over a local socket with an async runner. The CLI’s `serve` command chooses the offline fixture service or the configured [measurement](measurements.md) and [benchmark](execution.md) runners. Framework and model adapters can embed `SchedulerService(engine, run)`. Supply a stable executor ID, genuine resource samples and a callable returning an `Outcome`. The core has no plugin loader.
 
 ```python
 from pathlib import Path
@@ -131,7 +131,7 @@ uv run --locked mypy
 uv run --locked pytest -q
 ```
 
-The tests use temporary roots, local subprocesses and Unix sockets. They require no live credentials or endpoints. The suite covers conflicting submissions, reservations, immediate and graceful controls, process death, late reports, archive publication failures, damaged artifacts and offline reuse. Real harness integration, host provisioning, endpoint telemetry, scheduling across a network and comparative scoring remain separate work.
+The tests use temporary roots, local subprocesses and Unix sockets. They require no live credentials or endpoints. The suite covers conflicting submissions, reservations, immediate and graceful controls, process death, late reports, archive publication failures, damaged artifacts and offline reuse. The [implementation reviews](reviews.md) summarize additional isolated Linux harness and resource tests.
 
 ## Operating notes from the first review
 

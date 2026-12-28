@@ -4,14 +4,15 @@ import asyncio
 import math
 import os
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
 import httpx
 
-from ..config import EndpointProfile, Generation, Interface
-from ..files import Invalid, loads, now
+from .config import EndpointProfile, Generation, Interface
+from .files import Invalid, loads, now
 
 Json = dict[str, Any]
 
@@ -169,13 +170,14 @@ class Connection:
     def __init__(
         self,
         profile: EndpointProfile,
-        timeout: int,
+        timeout: int | None,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.profile = profile
         self.options = profile.interface or Interface()
         self.timeout = timeout
+        self.count_error: str | None = None
         self._secret = authorization(profile)
         headers = {"Authorization": "Bearer " + self._secret} if self._secret else {}
         self.client = httpx.AsyncClient(
@@ -227,8 +229,25 @@ class Connection:
         collect(reply.raw)
         return any(self._echoed("".join(parts_for_key)) for parts_for_key in parts.values())
 
+    def _guard_packet(self, data: Any, tails: dict[str, str], key: str = "") -> None:
+        """Reject a credential split over SSE events before forwarding its last part."""
+        if not self._secret:
+            return
+        if isinstance(data, dict):
+            for name, part in data.items():
+                self._guard_packet(part, tails, name)
+        elif isinstance(data, list):
+            for part in data:
+                self._guard_packet(part, tails, key)
+        elif isinstance(data, str):
+            combined = tails.get(key, "") + data
+            if self._secret in combined:
+                raise Invalid("Endpoint echoed a credential")
+            tails[key] = combined[-len(self._secret) :]
+
     async def count(self, body: Json) -> int | None:
         """Use a declared non-generating renderer. Do not infer formatted length from text."""
+        self.count_error = None
         route = self.options.count_route
         if not route:
             return None
@@ -258,17 +277,33 @@ class Connection:
             async with asyncio.timeout(self.timeout):
                 reply = await self.client.post(route, json=payload)
             if reply.status_code != 200:
+                self.count_error = (
+                    "count_transport"
+                    if reply.status_code in (408, 429) or reply.status_code >= 500
+                    else "invalid_count_route"
+                )
                 return None
             data = self.parse(reply.content)
             length = data.get("prompt_tokens", data.get("count"))
             if type(length) is not int or length < 1:
                 return None
             return length
-        except (httpx.HTTPError, TimeoutError, Invalid):
+        except (httpx.HTTPError, TimeoutError):
+            self.count_error = "count_transport"
+            return None
+        except Invalid:
             return None
 
     async def send(
-        self, payload: bytes, endpoint: str, *, group: str, index: int, size: int, trace: bool
+        self,
+        payload: bytes,
+        endpoint: str,
+        *,
+        group: str,
+        index: int,
+        size: int,
+        trace: bool,
+        stream_packet: Callable[[Json], Awaitable[None]] | None = None,
     ) -> Reply:
         reply = Reply()
         headers = {"Content-Type": "application/json"}
@@ -296,6 +331,7 @@ class Connection:
                     reply.raw.append(packet)
                     reply.failure(packet)
                 elif "text/event-stream" in response.headers.get("content-type", ""):
+                    tails: dict[str, str] = {}
                     async for line in response.aiter_lines():
                         if not line.startswith("data:"):
                             continue
@@ -303,11 +339,11 @@ class Connection:
                         if value == "[DONE]":
                             break
                         if value:
-                            reply.add(
-                                self.parse(value.encode()),
-                                time.perf_counter() - start,
-                                streaming=True,
-                            )
+                            packet = self.parse(value.encode())
+                            reply.add(packet, time.perf_counter() - start, streaming=True)
+                            if stream_packet and not reply.error:
+                                self._guard_packet(packet, tails)
+                                await stream_packet(packet)
                 else:
                     raw = await response.aread()
                     reply.add(self.parse(raw), time.perf_counter() - start, streaming=False)

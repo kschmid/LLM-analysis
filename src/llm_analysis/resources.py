@@ -50,6 +50,8 @@ class Sample(Schema):
     stale: bool = False
     pressure: bool = False
     qualified: list[str] = Field(default_factory=list)
+    absent: dict[str, dict[str, str]] = Field(default_factory=dict)
+    qualification_errors: dict[str, str] = Field(default_factory=dict)
     images: dict[str, list[str]] = Field(default_factory=dict)  # platform -> immutable references
 
 
@@ -248,14 +250,22 @@ def reservation(
         raise Invalid("Missing fixed runner estimate")
     req = job.requirements
     decisions: list[Sizing] = []
+    additional = demand(job, policy, history, decisions=decisions)
+    fixed = Amount.model_validate(policy.fallbacks["runner_fixed"].model_dump())
+    if job.staging_mib:
+        # Native processes have no shared runner within a plan entry.
+        additional = total(
+            [additional, fixed, Amount(cpu_vcpu=0, memory_mib=0, disk_mib=job.staging_mib)]
+        )
+        fixed = zero()
     return Reservation(
         worker=worker.id,
         worker_profile=worker.model_copy(deep=True),
         plan=plan_id,
         entry=job.entry,
         job=job.id,
-        incremental=demand(job, policy, history, decisions=decisions),
-        fixed=Amount.model_validate(policy.fallbacks["runner_fixed"].model_dump()),
+        incremental=additional,
+        fixed=fixed,
         sizing=decisions,
         capacity=Amount.model_validate(worker.capacity.model_dump()),
         headroom=headroom(policy, worker),

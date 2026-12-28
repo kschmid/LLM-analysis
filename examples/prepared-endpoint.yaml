@@ -1,0 +1,18 @@
+# Fictional OpenAI-compatible service with a server-side request renderer.
+id: sample
+endpoint:
+  base_url: https://inference.example.invalid/v1
+  model: demo
+deployment:
+  model_revision: synthetic-1
+  engine: example
+  engine_version: "1.0"
+  quantization: fp16
+interface:
+  input_mode: chat
+  count_route: analysis/count
+  output_field: max_tokens
+operating_points:
+  - {parallelism: 1, context: 1048576}
+  - {parallelism: 8, context: 262144}
+reasoning_effort: medium

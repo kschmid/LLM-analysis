@@ -91,7 +91,15 @@ def sidecar() -> dict:
     return {"image": asyncio.run(ensure()), "directory": str(directory)}
 
 
-def evalscope(path: Path) -> dict:
+def identity(data: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            data, sort_keys=True, allow_nan=False, ensure_ascii=False, separators=(",", ":")
+        ).encode()
+    ).hexdigest()
+
+
+def evalscope(path: Path, *, attest: bool = False) -> dict:
     module = importlib.import_module("evalscope")
     registry = importlib.import_module("evalscope.api.registry")
     options = json.loads(path.read_text())
@@ -107,6 +115,7 @@ def evalscope(path: Path) -> dict:
     data = benchmark.load_dataset()
     samples = {}
     identities = {}
+    proofs: dict[str, list[dict]] = {}
     for subset, items in data.items():
         ids = [str(item.id) for item in items if item.id is not None]
         if not ids or len(ids) != len(set(ids)) or len(ids) != len(items):
@@ -123,7 +132,30 @@ def evalscope(path: Path) -> dict:
             record.pop("id", None)
             encoded = json.dumps(record, sort_keys=True, allow_nan=False).encode()
             fingerprints.append(hashlib.sha256(encoded).hexdigest())
+            if attest:
+                if not isinstance(item.input, list) or item.tools:
+                    raise ValueError("This host adapter requires a single rendered chat request")
+                converter = importlib.import_module("evalscope.models.utils.openai")
+                messages = converter.openai_chat_messages(
+                    item.input,
+                    reasoning_format=config.generation_config.reasoning_history
+                    or "reasoning_field",
+                    base_url=config.api_url,
+                )
+                target = record["target"]
+                proofs.setdefault(subset, []).append(
+                    {
+                        "id": str(item.id),
+                        "identity": fingerprints[-1],
+                        "review": identity(
+                            [record["input"], target if isinstance(target, list) else [target]]
+                        ),
+                        "request": identity(messages),
+                    }
+                )
         identities[subset] = fingerprints
+    if attest:
+        return {"proofs": proofs}
     requested = options["dataset_args"][name].get("subset_list")
     if requested and set(samples) != set(requested):
         raise ValueError("native subset selection changed")
@@ -155,6 +187,20 @@ def main() -> None:
     match sys.argv[1:]:
         case ["roster", name, ref]:
             response = roster(name, ref)
+        case ["attest", filename]:
+            response = evalscope(Path(filename), attest=True)
+        case ["execute", filename]:
+            module = importlib.import_module("evalscope")
+            module.run_task(module.TaskConfig(**json.loads(Path(filename).read_text())))
+            return
+        case ["binding", folder]:
+            task = importlib.import_module("harbor.models.task.task").Task(Path(folder))
+            packager = importlib.import_module("harbor.publisher.packager").Packager
+            response = {
+                "task": task.name,
+                "checksum": task.checksum,
+                "digest": "sha256:" + packager.compute_content_hash(Path(folder))[0],
+            }
         case ["harbor"]:
             response = harbor_inventory()
         case ["network-images"]:

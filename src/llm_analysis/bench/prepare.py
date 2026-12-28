@@ -147,7 +147,9 @@ def space_report(
     return result
 
 
-def check_native(locked: Locked, cache: DatasetCache, venv: Path, stage: Path) -> None:
+def check_native(
+    locked: Locked, cache: DatasetCache, venv: Path, stage: Path, *, selection_only: bool = False
+) -> None:
     """Re-resolve the exact selection from cache without registry, pull or build access."""
     m = locked.manifest
     with tempfile.TemporaryDirectory(dir=stage) as name:
@@ -155,6 +157,7 @@ def check_native(locked: Locked, cache: DatasetCache, venv: Path, stage: Path) -
         unpack(cache.location(m.dataset), work / "data", max_bytes=m.bytes)
         if m.recipe.harbor:
             manager = Images(m.recipe.platform, work, False, m.images)
+            manager.selection_only = selection_only
             config, units = harbor.inventory(
                 m.recipe,
                 venv,

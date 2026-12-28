@@ -3,11 +3,12 @@
 import platform
 from pathlib import Path
 
-from .base.runner import BaseRunner, recover_outcome
+from .base.runner import BaseRunner
 from .base.settings import BASE
-from .execution import local_usage
+from .execution import Outcome, Work, local_usage
 from .files import Invalid
 from .installation import Workspace
+from .outcomes import recover_outcome
 from .resources import architecture
 from .scheduler import Scheduler
 from .service import LocalService, SchedulerService
@@ -27,6 +28,28 @@ def application(workspace: Workspace, root: Path) -> SchedulerService:
         platform.machine()
     ):
         raise Invalid("Local worker declaration does not match the host")
+    if workspace.prepared or (root / ".trials").exists():
+        from .bench.runner import NativeRunner
+
+        if set(workspace.definitions) - set(workspace.prepared) - {BASE}:
+            raise Invalid("Prepare the external applications before starting the scheduler")
+        native = NativeRunner(workspace, root)
+        scheduler = Scheduler(
+            workspace,
+            root,
+            native.runtime.sample,
+            executor=executor_id(workspace),
+            confirmed_stopped=native.stopped,
+            recover=native.recover,
+        )
+        measurements = BaseRunner(workspace, root)
+
+        async def dispatch(work: Work) -> Outcome:
+            if work.job.benchmark == BASE:
+                return await measurements(work)
+            return await native(work)
+
+        return SchedulerService(scheduler, dispatch, startup=native.runtime.verify)
     if set(workspace.definitions) != {BASE}:
         raise Invalid("No compatible benchmark application configured")
     runner = BaseRunner(workspace, root)

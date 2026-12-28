@@ -583,7 +583,7 @@ wheels = [
 
 [[package]]
 name = "llm-analysis"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "dockerfile-parse" },
@@ -618,7 +618,7 @@ requires-dist = [
     { name = "h11", specifier = ">=0.16,<1" },
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "psutil", specifier = ">=6,<8" },
-    { name = "pydantic", specifier = ">=2.10,<3" },
+    { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "tokenizers", marker = "extra == 'tokenizer'", specifier = ">=0.21,<1" },
     { name = "tomli-w", specifier = ">=1,<2" },

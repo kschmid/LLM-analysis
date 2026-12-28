@@ -1,0 +1,286 @@
+"""Import evidence and settle an owned attempt. Also used after a hard interruption."""
+
+import shutil
+from pathlib import Path
+from typing import Any
+
+from ..execution import Outcome
+from ..files import (
+    CoreError,
+    IntegrityError,
+    digest,
+    load_config,
+    read_json,
+    sync_dir,
+    sync_tree,
+    write_json,
+)
+from ..outcomes import recover_outcome, seal
+from ..planning import Job
+from ..protocols import Result
+from ..state import Active, evidence_files
+from . import network, ownership, telemetry, verdict
+from .attribution import verify_requests
+from .images import docker
+from .models import Locked, Manifest, Unit
+from .relay import requires_model
+
+
+def quiesce(owner: str, native: Path) -> None:
+    """Stop writers before sealing output, keep all objects until grading completes."""
+    if (native / "stopped.json").exists():
+        return
+    states = []
+    for ident in ownership.owned("container", owner):
+        info = ownership.object_info("container", ident, owner)
+        role = info["Config"]["Labels"][ownership.ROLE]
+        if info["Id"] != ident:
+            raise IntegrityError("Lost trial identity")
+        if info["State"]["Running"]:
+            docker(["container", "stop", ident])
+            info = ownership.object_info("container", ident, owner)
+        state = info["State"]
+        if state["Running"]:
+            raise IntegrityError("A trial service is still running")
+        states.append(
+            {
+                "id": ident,
+                "role": role,
+                "image": info["Image"],
+                "oom": state["OOMKilled"],
+                "exit_code": state["ExitCode"],
+            }
+        )
+    write_json(native / "stopped.json", {"owner": owner, "containers": states}, replace=False)
+
+
+def preserve(scratch: Path, native: Path) -> None:
+    # Private scratch and staging are on the scheduler filesystem. Move closed
+    # directories atomically instead of copying multi-GB trajectories twice.
+    for name in ("jobs", "results"):
+        tree = scratch / name
+        if tree.is_symlink():
+            raise IntegrityError("Unexpected linked result tree")
+        if tree.exists():
+            if not tree.is_dir() or (native / name).exists():
+                raise IntegrityError("Ambiguous native output location")
+            evidence_files(tree)
+            tree.rename(native / name)
+            sync_dir(native)
+            sync_dir(scratch)
+
+
+def check_sandboxes(
+    native: Path, m: Manifest, unit: Unit, series: dict[str, list[dict]]
+) -> list[str]:
+    issues: list[str] = []
+    if not m.images:
+        return issues
+    states = read_json(native / "stopped.json")["containers"]
+    for row in states:
+        if row["oom"]:
+            issues.append("container_oom")
+        if row["id"] not in series and row["role"] != "infrastructure/probe":
+            issues.append("unverified_container")
+    required = {r for r in unit.images if not r.startswith("infrastructure/")}
+    actual = set()
+    for rows in series.values():
+        for observation in rows:
+            role = observation["role"]
+            if role not in unit.images or observation["image"] != m.images[unit.images[role]].id:
+                issues.append("wrong_container_image")
+            if observation["ancestor_swap_max"] != 0 or observation["swap_bytes"]:
+                issues.append("swap_policy")
+            if observation["events"].get("oom") or observation["events"].get("oom_kill"):
+                issues.append("container_oom")
+            actual.add(role)
+    if required - actual:
+        issues.append("missing_container")
+    audit = read_json(native / "network.json") if (native / "network.json").is_file() else {}
+    if not network.complete(unit, audit.get("bindings", []), audit.get("transitions", [])):
+        issues.append("unverified_network")
+    return sorted(set(issues))
+
+
+def blocked_policy(issues: list[str]) -> bool:
+    return bool(
+        set(issues).difference(
+            {"missing_container", "missing_launch", "missing_inference", "unverified_network"}
+        )
+    )
+
+
+def classify(
+    active: Active,
+    job: Job,
+    grade: Result,
+    m: Manifest,
+    summary: dict,
+    end: dict,
+    issues: list[str],
+) -> Result:
+    local_shutdown = {"cancelled_request", "client_disconnected", "application_disconnected"}
+    timeout = bool(
+        m.recipe.harbor
+        and grade.category == "published_limit"
+        and grade.reason == "native_agent_limit"
+    )
+    faults = set(summary["faults"])
+    if grade.complete and not issues and (not faults or (timeout and faults <= local_shutdown)):
+        if end.get("exit_code") not in (0, None):
+            return verdict.unknown("application_exit_conflict", review=True).result
+        if "published_limit" in summary["limits"] and grade.score == 0 and not grade.category:
+            return grade.model_copy(
+                update={"category": "published_limit", "reason": "native_published_limit"}
+            )
+        return grade
+    if grade.reason == "pre_agent_environment_timeout" and summary["calls"]:
+        return verdict.unknown("disputed_execution_phase", review=True).result
+    if end.get("interrupted") or (active.stop and not end):
+        return Result(grade_validity="ungraded", category="operator_interruption")
+    if end.get("setup_error"):
+        return Result(
+            grade_validity="ungraded", category="configuration_error", reason="native_setup_failed"
+        )
+    fault = telemetry.issue(job, summary, harbor=bool(m.recipe.harbor))
+    if fault:
+        return fault
+    if "container_oom" in issues:
+        return Result(grade_validity="under_review", category="unknown", reason="container_oom")
+    if grade.reason == "pre_agent_environment_timeout" and set(issues) <= {
+        "missing_container",
+        "missing_inference",
+        "unverified_network",
+    }:
+        return grade
+    if grade.grade_validity == "under_review":
+        return grade
+    if (
+        not end
+        and grade.reason in ("missing_trial", "missing_official_report")
+        and not blocked_policy(issues)
+    ):
+        # Without a documented eligible pre-agent failure, a Harbor interruption
+        # can only be restarted by explicit operator action.
+        return Result(
+            grade_validity="ungraded",
+            category="infrastructure_failure",
+            reason="scheduler_interrupted",
+            retryable=not m.recipe.harbor and job.retry_allowed,
+        )
+    if issues:
+        return Result(grade_validity="under_review", category="unknown", reason=issues[0])
+    return grade
+
+
+def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
+    m = locked.manifest
+    unit = m.units[job.task]
+    if job.task_checksum != digest([locked.sha256, unit.task.checksum]):
+        raise IntegrityError("Attempt manifest differs from the accepted job")
+    launch = read_json(native / "launch.json") if (native / "launch.json").exists() else {}
+    if launch and (
+        launch["identity"] != job.identity
+        or launch["task"] != job.task
+        or launch["attempt"] != active.id
+        or launch["lock"] != locked.sha256
+    ):
+        raise IntegrityError("Execution identity does not match the reservation")
+    end = read_json(native / "end.json") if (native / "end.json").exists() else {}
+    summary = telemetry.usage(native)
+    summary["faults"] = sorted(set([*summary["faults"], *end.get("model_failures", [])]))
+    series = telemetry.containers(native)
+    issues = check_sandboxes(native, m, unit, series)
+    blocked = [
+        row for f in (native / "docker").glob("*.json") if "blocked" in (row := read_json(f))
+    ]
+    if end.get("docker_failures") or blocked:
+        issues.append("blocked_docker_operation")
+    if requires_model(m) and not summary["calls"]:
+        issues.append("missing_inference")
+    if not launch:
+        issues.append("missing_launch")
+    elif summary["calls"] and not verify_requests(native, active, job, launch):
+        issues.append("request_policy_mismatch")
+    checksum = launch.get("binding", {}).get("checksum")
+    imported = verdict.grade(native, m, unit, checksum)
+    selected = classify(active, job, imported.result, m, summary, end, issues)
+    selected = Result.model_validate(
+        {
+            **selected.model_dump(),
+            **{
+                k: summary[k]
+                for k in (
+                    "input_tokens",
+                    "output_tokens",
+                    "cached_tokens",
+                    "ttft_seconds",
+                    "stop_reason",
+                )
+            },
+            "latency_seconds": summary["llm_seconds"] if summary["calls"] else None,
+        }
+    )
+    observations = telemetry.observations(job, series, complete=selected.complete)
+    if m.images:
+        states = read_json(native / "stopped.json")["containers"]
+        observations.extend(telemetry.impairments(job, states, blocked))
+    index: dict[str, Any] = {
+        "schema_version": 1,
+        "framework": m.recipe.definition.provider,
+        "manifest_sha256": locked.sha256,
+        "unit": job.task,
+        "execution": end,
+        "recovered_before_exit_record": not end,
+        "usage": summary,
+        "network": unit.network,
+        "validation": issues,
+        "runtime_dependencies": {
+            role: "unknown"
+            if policy["mode"] in ("public", "allowlist")
+            or policy.get("setup", {}).get("network_mode") in ("public", "allowlist")
+            else "offline"
+            for role, policy in unit.network.items()
+        },
+        "items": imported.items,
+        "aggregation": imported.aggregation,
+        "native_result": imported.result.model_dump(),
+        "result": selected.model_dump(),
+    }
+    write_json(native / "index.json", index)
+    evidence_files(native)
+    sync_tree(native)
+    return seal(active, job, native, selected, observations)
+
+
+def finish(root: Path, active: Active, job: Job, native: Path, scratch: Path) -> Outcome | None:
+    """A missing or corrupt seal must never release the reservation or trigger deletion."""
+    try:
+        owner = ownership.owner_id(root, active.id)
+        outcome = recover_outcome(active, job, native)
+        file = native / "initialization.json"
+        if not file.exists():
+            if scratch.exists():
+                raise IntegrityError("Unknown attempt scratch directory")
+            return outcome
+        locked = load_config(file, Locked)
+        if scratch.is_symlink() or scratch.parent.is_symlink():
+            raise IntegrityError("Linked trial directory")
+        if not outcome:
+            if locked.manifest.images:
+                network.retry(owner, native)
+                quiesce(owner, native)
+            preserve(scratch, native)
+            collect(native, active, job, locked)
+            outcome = recover_outcome(active, job, native)
+            if not outcome:
+                raise IntegrityError("Missing sealed outcome")
+        if locked.manifest.images:
+            ownership.cleanup(owner)
+        if scratch.exists():
+            shutil.rmtree(scratch)
+            sync_dir(scratch.parent)
+        return outcome
+    except (OSError, ValueError, KeyError, CoreError) as exc:
+        # The coordinator must keep the active attempt for startup reconciliation.
+        raise IntegrityError("Cannot verify and release the owned benchmark attempt") from exc

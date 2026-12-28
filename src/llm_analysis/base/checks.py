@@ -6,10 +6,10 @@ from pydantic import Field
 
 from ..config import Count, Positive, Text, Versioned
 from ..files import Invalid, digest, loads
+from ..transport import Json, Reply
 from .capacity import Finding
 from .corpus import Codec
 from .numerical import MissingDistribution, decode_samples, prefill
-from .transport import Json, Reply
 
 
 class Case(Versioned):

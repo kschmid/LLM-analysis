@@ -8,11 +8,11 @@ from typing import Any
 
 from ..config import Point
 from ..files import atomic_bytes, canonical, digest, now, read_json, write_json
+from ..transport import Connection, Json, route
 from .capacity import Finding
 from .checks import Case, assess
 from .corpus import Codec
 from .settings import supported
-from .transport import Connection, Json, route
 
 
 def input_identity(bodies: list[Json]) -> str:

@@ -5,6 +5,7 @@ import contextlib
 import os
 import signal
 import socket
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -73,7 +74,10 @@ async def request(root: Path, req: Request) -> dict[str, Any]:
 class SchedulerService:
     """Serialize client requests and run admitted jobs using the supplied async runner."""
 
-    def __init__(self, engine: Scheduler, runner: Run):
+    def __init__(
+        self, engine: Scheduler, runner: Run, *, startup: Callable[[], None] | None = None
+    ):
+        self.startup = startup
         self.engine = engine
         self.runner = runner
         self.root = engine.root
@@ -139,7 +143,12 @@ class SchedulerService:
                 await writer.wait_closed()
 
     async def _execute(self, work: Work) -> Outcome:
-        deadline = asyncio.timeout(work.job.timeout_seconds)
+        # Native harnesses time the *episode* after setup, never staging or cleanup.
+        deadline = asyncio.timeout(
+            None
+            if work.job.benchmark in self.engine.workspace.prepared
+            else work.job.timeout_seconds
+        )
         try:
             async with deadline:
                 return await self.runner(work)
@@ -188,6 +197,7 @@ class SchedulerService:
                 raise CoreError("State write failed. Stop and reconcile before continuing.")
             self.wake.clear()
             self._harvest()
+            self.engine.reconcile()
             if self.stopping and not self.pending:
                 return
             while not self.engine.draining:
@@ -205,6 +215,8 @@ class SchedulerService:
         mkdir(sock.parent)
         loop = asyncio.get_running_loop()
         with self.engine.ownership():
+            if self.startup:
+                await asyncio.to_thread(self.startup)
             # The scheduler lock owns socket cleanup. Never unlink another live socket.
             if sock.exists():
                 with socket.socket(socket.AF_UNIX) as probe:

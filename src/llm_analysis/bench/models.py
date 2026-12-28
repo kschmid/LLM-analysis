@@ -36,9 +36,25 @@ def check_options(value: Any) -> Any:
     return value
 
 
+LIMIT_FIELDS = frozenset(
+    [
+        "max_tokens",
+        "max_completion_tokens",
+        "max_output_tokens",
+        "max_new_tokens",
+        "max_response_tokens",
+        "max_length",
+        "max_thinking_tokens",
+        "reasoning_tokens",
+        "output_limit",
+    ]
+)
+
+
 def check_model_options(value: Any, *, defaults: bool = False) -> Any:
     """Reject alternate routes or output policy smuggled inside native adapter options."""
     forbidden = {
+        *LIMIT_FIELDS,
         "base_url",
         "api_url",
         "api_base",
@@ -46,12 +62,6 @@ def check_model_options(value: Any, *, defaults: bool = False) -> Any:
         "model",
         "model_name",
         "model_id",
-        "max_tokens",
-        "max_completion_tokens",
-        "max_output_tokens",
-        "max_new_tokens",
-        "max_response_tokens",
-        "max_length",
         "reasoning_effort",
         "reasoning",
         "extra_body",
@@ -59,9 +69,6 @@ def check_model_options(value: Any, *, defaults: bool = False) -> Any:
         "custom_llm_provider",
         "proxy",
         "endpoint_url",
-        "max_thinking_tokens",
-        "reasoning_tokens",
-        "output_limit",
         "model_info",
         "extra_headers",
         "extra_query",

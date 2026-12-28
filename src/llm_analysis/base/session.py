@@ -4,13 +4,13 @@ from collections.abc import Iterator
 
 from ..config import Generation, Point
 from ..files import digest, write_json
+from ..transport import Json, parameters
 from .capacity import Discovery, Finding, discover
 from .checks import Case
 from .corpus import Corpus, InsufficientSpace, fill, retrieval
 from .evidence import Journal
 from .numerical import layout, prefix, stream, trace_body
 from .settings import Category, MeasurementProfile, grid, positions, supported
-from .transport import Json, parameters
 from .workloads import chat, fixed, performance_task, vision
 
 

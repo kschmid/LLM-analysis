@@ -193,6 +193,81 @@ def _rows(spec: Resolved, job: Job, receipt: Receipt, retry: bool) -> tuple[dict
     return row, resources or [{**common, **reservation}]
 
 
+ITEM_FIELDS = [
+    "run_id",
+    "job_id",
+    "attempt_id",
+    "benchmark",
+    "revision",
+    "task",
+    "repetition",
+    "item_id",
+    "fingerprint",
+    "metric",
+    "score",
+    "grade_validity",
+    "category",
+    "reason",
+    "request",
+    "evidence",
+]
+
+
+def item_rows(folder: Path, spec: Resolved, live: LivePlan) -> Iterator[dict[str, Any]]:
+    """One normalized row per requested native item. Reuse points to the source run."""
+    for job in spec.jobs:
+        if "initialization" not in spec.protocols[job.benchmark].network:
+            continue
+        for attempt in live.jobs[job.id].attempts:
+            root = folder / "native" / job.id / attempt.id
+            if not (root / "initialization.json").is_file():
+                continue
+            unit = read_json(root / "initialization.json")["manifest"]["units"][job.task]
+            index = read_json(root / "index.json")
+            receipt = checked(folder / "attempts" / f"{attempt.id}.json", Receipt, attempt.checksum)
+            grade = receipt.result
+            entries = {entry["id"]: entry for entry in index["items"]}
+            if len(entries) != len(index["items"]):
+                raise IntegrityError("Duplicate item in attempt")
+            expected = {
+                f"{subset}/{key}": unit["native"]["identities"][subset][i]
+                for subset, ids in unit.get("samples", {}).items()
+                for i, key in enumerate(ids)
+            }
+            if not expected:
+                expected = {job.task: job.task_checksum}
+            if grade.complete and set(entries) != set(expected):
+                raise IntegrityError("Incomplete native item results for a completed job")
+            for key, sha in expected.items():
+                entry = entries.get(key, {})
+                valid = grade.complete or (
+                    entry.get("grade_validity") == "valid"
+                    and index.get("aggregation", {}).get("mode") == "missing"
+                    and grade.reason in ("missing_official_report", None)
+                    and not index.get("validation")
+                )
+                if entry.get("fingerprint", sha) != sha:
+                    raise IntegrityError("Native result attributed to the wrong sample")
+                yield {
+                    "run_id": spec.id,
+                    "job_id": job.id,
+                    "attempt_id": attempt.id,
+                    "benchmark": job.benchmark,
+                    "revision": spec.protocols[job.benchmark].definition.revision,
+                    "task": job.task,
+                    "repetition": job.repetition,
+                    "item_id": key,
+                    "fingerprint": sha,
+                    "metric": entry.get("metric"),
+                    "score": entry.get("score") if valid else None,
+                    "grade_validity": "valid" if valid else grade.grade_validity,
+                    "category": grade.category,
+                    "reason": grade.reason,
+                    "request": entry.get("request"),
+                    "evidence": str(root.relative_to(folder) / "index.json"),
+                }
+
+
 def result_rows(folder: Path, run: str) -> Iterator[dict[str, str]]:
     path = folder / "results.csv"
     # Older archives can contain large inline measurements. Restore the process
@@ -295,6 +370,10 @@ def verify(folder: Path) -> Manifest:
             raise IntegrityError("Archive result differs from the committed receipt")
     if expected:
         raise IntegrityError("Missing attempt rows")
+    if "items.csv" in files and (folder / "items.csv").read_bytes() != csv_bytes(
+        ITEM_FIELDS, list(item_rows(folder, plan, live))
+    ):
+        raise IntegrityError("Normalized items differ from the committed native evidence")
     return manifest
 
 
@@ -563,6 +642,9 @@ class Archive:
                     raise IntegrityError("Native evidence changed during archival")
         atomic_bytes(path / "results.csv", csv_bytes(RESULT_FIELDS, results))
         atomic_bytes(path / "resources.csv", csv_bytes(RESOURCE_FIELDS, resources))
+        items = list(item_rows(path, spec, live))
+        if items:
+            atomic_bytes(path / "items.csv", csv_bytes(ITEM_FIELDS, items))
         manifest = Manifest.model_validate(
             {
                 "run_id": live.id,

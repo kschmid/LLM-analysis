@@ -5,8 +5,8 @@ import struct
 import zlib
 from collections.abc import Iterator
 
+from ..transport import Json
 from .settings import MeasurementProfile
-from .transport import Json
 
 
 def swatch(repetition: int = 0) -> str:

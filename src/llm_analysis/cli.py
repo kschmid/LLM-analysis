@@ -182,10 +182,21 @@ async def _submit(args: argparse.Namespace, config: Path) -> int:
     plan = load_config(args.plan, Plan)
     if not args.apply and not address(args.root).exists():
         workspace = load_workspace(config)
+        from functools import partial
+
+        from .execution import Usage
+
+        usage: Usage = simulated_usage
+        if workspace.prepared:
+            from .bench.qualification import Qualification
+
+            qualified = Qualification(workspace, args.root)
+            qualified.verify()
+            usage = partial(qualified.sample, preview=True)
         engine = Scheduler(
             workspace,
             args.root,
-            simulated_usage,
+            usage,
             executor=executor_id(workspace),
         )
         info = engine.prepare(plan, args.endpoint, rerun=args.rerun, effort=args.effort).summary()

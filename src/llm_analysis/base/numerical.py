@@ -4,9 +4,9 @@ import math
 from typing import Any
 
 from ..files import digest
+from ..transport import Json, Reply
 from .corpus import Codec, Corpus, Document, InsufficientSpace, fill
 from .settings import MeasurementProfile
-from .transport import Json, Reply
 
 
 class MissingDistribution(ValueError):

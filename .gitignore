@@ -70,3 +70,7 @@ dist/
 !/examples/base-plan.yaml
 !/examples/harbor-recipe.yaml
 !/examples/evalscope-recipe.yaml
+!/examples/prepared-endpoint.yaml
+!/examples/prepared-plan.yaml
+!/examples/prepared-worker.yaml
+/.trials/
