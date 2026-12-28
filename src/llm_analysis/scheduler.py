@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Literal
 
-from .admission import Preview, candidates, placements, preview
+from .admission import Preview, candidates, forecast, placements, preview
 from .artifacts import DatasetCache
 from .config import Plan
 from .execution import Outcome, Recover, Usage, Work
@@ -13,14 +13,16 @@ from .files import Conflict, IntegrityError, Invalid, digest, mkdir, now
 from .installation import Workspace
 from .planning import Job, Resolved, new_id, resolve, validate_resume
 from .protocols import Result
-from .resources import Reservation, Sample, learn, zero
+from .resources import Observation, Reservation, Sample, learn, zero
 from .state import (
     FINISHED,
     Active,
     Completed,
+    Incident,
     LivePlan,
     Progress,
     Receipt,
+    Resolution,
     Snapshot,
     StateStore,
 )
@@ -87,6 +89,7 @@ class Scheduler:
         self._check()
         try:
             self.store.save(self.snapshot)
+            self.archive.persist_incidents(self.snapshot.incidents)
         except Exception:
             self.poisoned = True
             raise
@@ -141,14 +144,12 @@ class Scheduler:
                                 retryable=True,
                             )
                         )
-                    self._consume(
-                        progress,
-                        self.store.record(active, recovered.result, recovered.observations),
-                    )
+                    self._consume(progress, self._record(active, recovered))
                 else:
                     progress.blocked = "uncertain_ownership"
             self._validate_recovery(live)
             self._settle(live)
+        self.archive.persist_incidents(self.snapshot.incidents)
         self.archive.reconcile_staging(self.store, set(self.plans))
         self.archive.rebuild()
 
@@ -161,6 +162,32 @@ class Scheduler:
             validate_resume(self.workspace, self.specs[live.id])
         except Invalid:
             live.blocked = "configuration_changed"
+            return
+        if live.intent == "pause" or self.specs[live.id].ordered:
+            return
+        # Removing the last matching worker should not strand the other B jobs.
+        # Missing evidence, pressure and policy review still require intervention.
+        spec = self.specs[live.id]
+        for job in spec.jobs:
+            progress = live.jobs[job.id]
+            if progress.state != "pending":
+                continue
+            # Static checks use idle hosts and restored artifacts. Do not mark
+            # temporary pressure, missing artifacts or review holds as failures.
+            images: dict[str, list[str]] = {}
+            for image in spec.protocols[job.benchmark].artifacts.images:
+                images.setdefault(image.platform, []).append(image.reference)
+            idle = {key: Sample(used=zero(), images=images) for key in self.workspace.workers}
+            possible, reasons = placements(
+                self.workspace, spec, job, self.snapshot.history, [], idle, self.datasets
+            )
+            if not possible and not any(
+                marker in reason
+                for reason in reasons
+                for marker in ("missing_or_corrupt_dataset/", "review_required/", "No fallback")
+            ):
+                progress.state = "incomplete"
+                progress.blocked = "unsupported_worker_after_restart/" + ", ".join(reasons)
 
     def prepare(
         self, plan: Plan, endpoint: str, *, rerun: bool = False, effort: str | None = None
@@ -171,7 +198,7 @@ class Scheduler:
         current = self.snapshot if self.store.owned else self.store.read()
         spec = resolve(self.workspace, plan, endpoint, rerun=rerun, effort=effort)
         active = next((p.id for p in current.plans.values() if p.endpoint_id == endpoint), None)
-        index = self.archive.reuse_index() if spec.reusable else {}
+        index = self.archive.reuse_index(self.executor) if spec.reusable else {}
         claims = [
             job.active.claim
             for p in current.plans.values()
@@ -205,7 +232,9 @@ class Scheduler:
         if prepared.problems:
             raise Invalid("; ".join(prepared.problems[:5]))
         try:
-            live = self.store.publish(prepared.spec, prepared.reuse, self.executor)
+            live = self.store.publish(
+                prepared.spec, prepared.reuse, self.executor, prepared.unsupported
+            )
         except OSError:
             self.poisoned = True
             raise
@@ -240,7 +269,13 @@ class Scheduler:
             if live.state != "running" or live.blocked:
                 continue
             spec = self.specs[pid]
-            for job in candidates(spec, live):
+            profile = self.workspace.endpoints.get(spec.endpoint_id)
+            if not profile or profile.identity() != spec.system:
+                live.blocked = "configuration_changed"
+                changed = True
+                continue
+            queue = candidates(spec, live)
+            for job in queue:
                 progress = live.jobs[job.id]
                 options, reasons = placements(
                     self.workspace, spec, job, self.snapshot.history, claims, samples, self.datasets
@@ -257,7 +292,25 @@ class Scheduler:
                     continue
                 self.cursor = pid
                 try:
-                    return self._reserve(spec, job, progress, options[0])
+                    choice = options[0]
+                    if not spec.ordered:
+                        from itertools import chain
+
+                        group = forecast(
+                            self.workspace,
+                            spec,
+                            chain([job], queue),
+                            self.snapshot.history,
+                            claims,
+                            samples,
+                            self.datasets,
+                        )
+                        if job.id not in group:
+                            progress.blocked = "placement_changed"
+                            changed = True
+                            break
+                        choice = group[job.id]
+                    return self._reserve(spec, job, progress, choice)
                 except OSError:
                     self.poisoned = True
                     raise
@@ -293,12 +346,14 @@ class Scheduler:
             return False
         if progress.active.claim != active.claim:
             raise IntegrityError("Result does not match the reservation")
-        if outcome.result.grade_validity == "not_applicable" and not self.specs[live.id].ordered:
-            raise Invalid("An unscored measurement cannot satisfy a benchmark job")
-        # Reject malformed worker telemetry before committing an unrecoverable receipt.
-        learn({}, self.jobs[active.claim.job], outcome.observations, valid=False)
         try:
-            receipt = self.store.record(progress.active, outcome.result, outcome.observations)
+            receipt = self._record(progress.active, outcome)
+        except Invalid:
+            raise
+        except Exception:
+            self.poisoned = True
+            raise
+        try:
             self._consume(progress, receipt)
             if live.blocked == "uncertain_ownership":
                 self._validate_recovery(live)
@@ -307,6 +362,38 @@ class Scheduler:
             self.poisoned = True
             raise
         return True
+
+    def _record(self, active: Active, outcome: Outcome) -> Receipt:
+        try:
+            result = Result.model_validate(outcome.result.model_dump())
+            observations = [
+                Observation.model_validate(o.model_dump()) for o in outcome.observations
+            ]
+        except ValueError:
+            raise Invalid("Malformed worker report") from None
+        if result.grade_validity == "not_applicable" and not self.specs[active.claim.plan].ordered:
+            raise Invalid("An unscored measurement cannot satisfy a benchmark job")
+        learn({}, self.jobs[active.claim.job], observations, valid=False)
+        return self.store.record(active, result, observations)
+
+    def _resolve_incidents(self, endpoint: str, event: Resolution) -> None:
+        for incident in self.snapshot.incidents.values():
+            if (
+                incident.endpoint == endpoint
+                and event.kind in incident.resolve_on
+                and incident.at < event.at
+                and (not incident.resolution or incident.resolution.at > event.at)
+            ):
+                incident.resolution = event
+
+    def verified_restart(self, endpoint: str, evidence_id: str) -> None:
+        """Register a confirmed endpoint restart, never inferred from scheduler startup."""
+        self._check()
+        self.workspace.profile(endpoint)
+        self._resolve_incidents(
+            endpoint, Resolution(kind="verified_restart", at=now(), evidence=evidence_id)
+        )
+        self._save()
 
     def _consume(self, progress: Progress, receipt: Receipt) -> None:
         active = receipt.active
@@ -317,7 +404,28 @@ class Scheduler:
         valid = result.complete
         if result.grade_validity == "not_applicable" and not spec.ordered:
             raise IntegrityError("An unscored measurement cannot satisfy a benchmark job")
-        learn(self.snapshot.history, job, receipt.observations, valid=valid)
+        learn(
+            self.snapshot.history,
+            job,
+            receipt.observations,
+            valid=valid,
+            policy=self.workspace.resources,
+        )
+        endpoint = live.endpoint_id
+        prior = self.snapshot.latest_success.get(endpoint)
+        if result.category == "endpoint_unavailable":
+            self.snapshot.incidents[active.id] = Incident(
+                endpoint=endpoint,
+                at=receipt.finished_at,
+                resolve_on=list(self.workspace.recovery.endpoint_unavailable.resolve_on),
+            )
+            if prior:
+                self._resolve_incidents(endpoint, prior)
+        elif valid:
+            success = Resolution(kind="successful_run", at=receipt.finished_at, evidence=active.id)
+            if prior is None or prior.at < success.at:
+                self.snapshot.latest_success[endpoint] = success
+            self._resolve_incidents(endpoint, success)
         progress.active = None
         progress.blocked = None
         can_retry = (
@@ -355,6 +463,8 @@ class Scheduler:
         self, action: Literal["pause", "resume", "cancel"], target: str, *, immediate: bool = False
     ) -> None:
         self._check()
+        if action == "resume" and self.draining and self.running:
+            raise Conflict("Global pause is still draining")
         if action == "resume" and immediate:
             raise Invalid("Resume has no immediate mode")
         if action == "resume" and target == "all":
@@ -367,7 +477,8 @@ class Scheduler:
                     raise Conflict(plan.blocked)
             for plan in paused:
                 plan.intent = "run"
-                plan.state = "running"
+                self._validate_recovery(plan)
+                self._settle(plan)
             self._save()
             self.draining = False
             return
@@ -400,6 +511,7 @@ class Scheduler:
                 if live.blocked:
                     raise Conflict(live.blocked)
                 live.intent = "run"
+                self._validate_recovery(live)
                 self.draining = False
             else:
                 raise Invalid("Unknown control")
@@ -455,6 +567,12 @@ class Scheduler:
     def _archive(self, live: LivePlan) -> None:
         spec = self.specs[live.id]
         try:
+            live.incidents = {
+                ref.id: self.snapshot.incidents[ref.id].model_copy(deep=True)
+                for p in live.jobs.values()
+                for ref in p.attempts
+                if ref.id in self.snapshot.incidents
+            }
             self.archive.publish(self.store, spec, live)
             self.archive.rebuild()
             del self.plans[live.id]

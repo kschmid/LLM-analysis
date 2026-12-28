@@ -7,9 +7,11 @@ from uuid import uuid4
 from pydantic import Field, TypeAdapter
 
 from .config import (
+    Component,
     Definition,
     EndpointProfile,
     Generation,
+    Limits,
     LLMActivity,
     Name,
     Plan,
@@ -108,6 +110,18 @@ class Resolved(Versioned):
     def ordered(self) -> bool:
         return self.plan.measurements is not None
 
+    def effective_identity(self, job: Job, context: int | None) -> str:
+        # The maximum supported window at the workload's required stream
+        # count is implicit in the original identity. Any reduction is material.
+        if self.ordered or context is None:
+            return job.identity
+        full = max(
+            p["context"]
+            for p in self.system["operating_points"]
+            if p["parallelism"] >= job.requirements.streams
+        )
+        return job.identity if context == full else digest([job.identity, "context", context])
+
     def execution_signature(self) -> str:
         # Keep the location and credentials free to change, even during recovery.
         return digest(
@@ -116,6 +130,44 @@ class Resolved(Versioned):
                 "jobs": [j.model_dump(exclude={"id", "sources"}) for j in self.jobs],
             }
         )
+
+
+def _phases(default: Requirements, task: Requirements) -> dict[str, list[Component]]:
+    if "phases" not in task.model_fields_set:
+        return default.phases
+    if "phases" not in default.model_fields_set:
+        return task.phases
+    result = {
+        phase: {item.id: item for item in components}
+        for phase, components in default.phases.items()
+    }
+    for phase, components in task.phases.items():
+        merged = result.setdefault(phase, {})
+        for item in components:
+            previous = merged.get(item.id)
+            if previous is None:
+                merged[item.id] = item
+                continue
+            if previous.kind != item.kind:
+                raise Invalid("Conflicting resource component kinds")
+            bounds = {}
+            for name in Limits.model_fields:
+                floor = max(getattr(x.minimum, name) or 0 for x in (previous, item))
+                highest = [
+                    getattr(x.maximum, name) for x in (previous, item) if getattr(x.maximum, name)
+                ]
+                cap = min(highest) if highest else None
+                if cap is not None and floor > cap:
+                    raise Invalid("Task resource minimum exceeds a binding limit")
+                bounds[name] = (floor or None, cap)
+            merged[item.id] = Component(
+                id=item.id,
+                kind=item.kind,
+                dedicated=previous.dedicated or item.dedicated,
+                minimum=Limits.model_validate({k: v[0] for k, v in bounds.items()}),
+                maximum=Limits.model_validate({k: v[1] for k, v in bounds.items()}),
+            )
+    return {phase: list(parts.values()) for phase, parts in result.items()}
 
 
 def _requirements(default: Requirements, task: Requirements | None) -> Requirements:
@@ -134,7 +186,7 @@ def _requirements(default: Requirements, task: Requirements | None) -> Requireme
         streams=max(default.streams, task.streams),
         exclusive=default.exclusive or task.exclusive,
         locks=sorted(set(default.locks + task.locks)),
-        phases=task.phases if "phases" in task.model_fields_set else default.phases,
+        phases=_phases(default, task),
     )
 
 
@@ -248,6 +300,19 @@ def resolve(
                         "version": suite.harness_version,
                         "artifacts": suite.artifacts.model_dump(),
                         "environment": protocol.network,
+                        **{
+                            k: v
+                            for k, v in {
+                                "tool_budget": bm.tool_budget,
+                                "request_timeout": bm.request_timeout_seconds,
+                                "task_timeout": bm.task_timeout_seconds,
+                                "output_limits": [
+                                    p.model_dump() for p in generation.published_token_limits
+                                ]
+                                or None,
+                            }.items()
+                            if v is not None
+                        },
                     }
                 )
                 identity = digest(

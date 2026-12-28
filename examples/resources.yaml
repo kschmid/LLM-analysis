@@ -13,3 +13,9 @@ fallbacks:
   api_request:     {cpu_vcpu: 0.15, memory_mib: 128,  disk_mib: 16}
   sandbox:         {cpu_vcpu: 3,    memory_mib: 6144, disk_mib: 8192}
   sidecar:         {cpu_vcpu: 0.75, memory_mib: 768,  disk_mib: 512}
+
+# Only after inspecting a pressure event on a component without a published cap.
+# Replace the example key with the exact ID returned in the blocker.
+reviewed_estimates: {}
+# Example alternative
+# reviewed_estimates: {pressure-example: {memory_mib: 2048}}

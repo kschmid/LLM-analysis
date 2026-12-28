@@ -36,13 +36,16 @@ def address(root: Path) -> Path:
 
 
 class Request(Schema):
-    action: Literal["submit", "preview", "status", "pause", "resume", "cancel", "shutdown"]
+    action: Literal[
+        "submit", "preview", "status", "pause", "resume", "cancel", "shutdown", "verified-restart"
+    ]
     target: Name | None = None
     plan: Plan | None = None
     endpoint: Name | None = None
     rerun: bool = False
     effort: Name | None = None
     immediate: bool = False
+    evidence: Name | None = None
 
 
 async def request(root: Path, req: Request) -> dict[str, Any]:
@@ -86,6 +89,11 @@ class SchedulerService:
     def handle(self, req: Request) -> dict[str, Any]:
         if req.action == "status":
             return status(self.engine, req.target)
+        if req.action == "verified-restart":
+            if not req.endpoint or not req.evidence:
+                raise Invalid("Endpoint and restart evidence required")
+            self.engine.verified_restart(req.endpoint, req.evidence)
+            return {"endpoint": req.endpoint, "evidence": req.evidence}
         if req.action == "shutdown":
             self.stop()
             return {"state": "draining"}

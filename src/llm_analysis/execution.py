@@ -9,6 +9,7 @@ import psutil
 
 from .config import Amount, EndpointProfile, Worker
 from .files import IntegrityError, Invalid, digest, read_json, write_json
+from .generation import Consumption, RequestWindow, request_window
 from .planning import Job, Protocol
 from .protocols import Fixtures, Result
 from .resources import Observation, Sample, zero
@@ -24,6 +25,23 @@ class Work:
     active: Active
     attempt_number: int
     native: Path
+
+    def request_window(
+        self, formatted_tokens: int, consumed: Consumption | None = None
+    ) -> RequestWindow:
+        claim = self.active.claim
+        if not claim.reserved_parallelism:
+            raise Invalid("No benchmark window reserved for this measurement")
+        window = request_window(
+            self.profile,
+            self.job.generation,
+            formatted_tokens=formatted_tokens,
+            parallelism=claim.reserved_parallelism,
+            consumed=consumed,
+        )
+        if window.context != claim.context:
+            raise Invalid("Profile no longer matches the reserved context")
+        return window
 
 
 @dataclass(frozen=True)

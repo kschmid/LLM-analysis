@@ -112,15 +112,48 @@ class Deployment(Schema):
     @field_validator("serving_settings")
     @classmethod
     def settings_keys(cls, value: dict[str, Scalar]) -> dict[str, Scalar]:
-        if any(
-            re.search(
-                r"api[_-]?key|password|credential|secret|authorization|access_token|base_url|hostname",
-                k,
-                re.I,
+        allowed = {
+            "kv_cache",
+            "kv_type_k",
+            "kv_type_v",
+            "cache_policy",
+            "prefix_cache",
+            "batch_size",
+            "microbatch_size",
+            "context_length",
+            "parallelism",
+            "attention",
+            "flash_attention",
+            "device_layout",
+            "gpu_count",
+            "tensor_parallelism",
+            "pipeline_parallelism",
+            "dtype",
+            "runtime",
+            "driver",
+            "compiler",
+            "build",
+            "model_checksum",
+            "weights",
+            "tokenizer",
+            "tokenizer_revision",
+            "template",
+            "template_revision",
+            "vision",
+            "vision_projector",
+            "speculative_decoding",
+            "api_version",
+            "provider",
+            "relay_revision",
+            "serving_config_sha256",
+            "kernel_revision",
+            "sampling_backend",
+            "rope_scaling",
+        }
+        if not value.keys() <= allowed:
+            raise ValueError(
+                "use supported serving fields or a digest of non-secret serving settings"
             )
-            for k in value
-        ):
-            raise ValueError("keep credentials and routing out of serving settings")
         return value
 
 
@@ -339,6 +372,7 @@ class Resources(Versioned):
     headroom: Headroom
     measurement_factor: Annotated[float, Field(ge=1)] = 1.3
     minimum_completed_runs: Positive = 3
+    reviewed_estimates: dict[Name, Limits] = Field(default_factory=dict)
     fallbacks: dict[ResourceKind, Capacity]
 
     @field_validator("fallbacks")

@@ -19,7 +19,7 @@ from .config import (
     Worker,
 )
 from .files import Invalid, digest, now
-from .planning import Job
+from .planning import Job, new_id
 
 Metric = Literal["cpu_vcpu", "memory_mib", "disk_mib"]
 METRICS: tuple[Metric, ...] = ("cpu_vcpu", "memory_mib", "disk_mib")
@@ -82,6 +82,7 @@ class Observation(Schema):
 class History(Schema):
     count: Count = 0
     peak: Quantity = 0
+    review_id: Name | None = None
 
 
 Calibration = dict[str, History]
@@ -91,10 +92,18 @@ def _key(job: Job, phase: str, component: str, metric: str) -> str:
     return digest([job.calibration_key, phase, component, metric])
 
 
-def learn(history: Calibration, job: Job, observations: list[Observation], *, valid: bool) -> None:
+def learn(
+    history: Calibration,
+    job: Job,
+    observations: list[Observation],
+    *,
+    valid: bool,
+    policy: Resources | None = None,
+) -> None:
     """Apply at most one observation per attempt, phase, component and metric."""
     peaks: dict[str, float] = {}
     impaired: set[str] = set()
+    unbounded: set[str] = set()
     for obs in observations:
         if not any(c.id == obs.component for c in job.requirements.phases.get(obs.phase, [])):
             raise Invalid("Unrecognized resource observation")
@@ -102,15 +111,31 @@ def learn(history: Calibration, job: Job, observations: list[Observation], *, va
             k = _key(job, obs.phase, obs.component, metric)
             if metric in obs.affected():
                 impaired.add(k)
+                component = next(
+                    c for c in job.requirements.phases[obs.phase] if c.id == obs.component
+                )
+                if getattr(component.maximum, metric) is None:
+                    unbounded.add(k)
             value = getattr(obs.peak, metric)
             if valid and obs.reliable and value is not None:
                 peaks[k] = max(peaks.get(k, 0), value)
     for k in impaired:
-        history.pop(k, None)
+        if k in unbounded:
+            history[k] = History(review_id=new_id("pressure"))
+        else:
+            history.pop(k, None)
     for k, value in peaks.items():
         if k not in impaired:
             previous = history.get(k, History())
-            history[k] = History(count=previous.count + 1, peak=max(previous.peak, value))
+            if previous.review_id and (
+                policy is None or previous.review_id not in policy.reviewed_estimates
+            ):
+                continue
+            history[k] = History(
+                count=previous.count + 1,
+                peak=max(previous.peak, value),
+                review_id=previous.review_id,
+            )
 
 
 def size(policy: Resources, component: Component, metric: Metric, history: History) -> float | int:
@@ -125,6 +150,11 @@ def size(policy: Resources, component: Component, metric: Metric, history: Histo
             amount = min(amount, limit)
     elif limit is not None:
         amount = limit
+    elif history.review_id is not None:
+        reviewed = policy.reviewed_estimates.get(history.review_id)
+        if reviewed is None or getattr(reviewed, metric) is None:
+            raise Invalid(f"review_required/{history.review_id}/{component.id}/{metric}")
+        amount = getattr(reviewed, metric)
     elif component.kind in policy.fallbacks:
         amount = getattr(policy.fallbacks[component.kind], metric)
     else:
@@ -136,7 +166,7 @@ class Sizing(Schema):
     phase: Name
     component: Name
     metric: Metric
-    source: Literal["limit", "fallback", "calibrated", "minimum"]
+    source: Literal["limit", "fallback", "calibrated", "minimum", "reviewed"]
     count: Count
     peak: Quantity | None
     reserved: Quantity
@@ -156,13 +186,15 @@ def demand(
                 amount = size(policy, component, metric, stats)
                 amounts[metric] = amount
                 if decisions is not None:
-                    source: Literal["limit", "fallback", "calibrated", "minimum"]
+                    source: Literal["limit", "fallback", "calibrated", "minimum", "reviewed"]
                     if getattr(component.minimum, metric) == amount:
                         source = "minimum"
                     elif getattr(component.maximum, metric) == amount:
                         source = "limit"
                     elif stats.count >= policy.minimum_completed_runs and not component.dedicated:
                         source = "calibrated"
+                    elif stats.review_id:
+                        source = "reviewed"
                     else:
                         source = "fallback"
                     decisions.append(
@@ -200,6 +232,8 @@ class Reservation(Schema):
     worker_jobs_at_start: int = 0
     endpoint_streams_at_start: int = 0
     available_before: Amount | None = None
+    worker_profile: Worker | None = None
+    reserved_parallelism: int | None = None
 
     @property
     def instance(self) -> tuple[str, int, str]:
@@ -215,6 +249,7 @@ def reservation(
     decisions: list[Sizing] = []
     return Reservation(
         worker=worker.id,
+        worker_profile=worker.model_copy(deep=True),
         plan=plan_id,
         entry=job.entry,
         job=job.id,
@@ -263,11 +298,23 @@ def remaining(worker: Worker, policy: Resources, held: Amount, sample: Sample) -
     return Amount(**free)
 
 
+def architecture(arch: str) -> str:
+    name = arch.lower()
+    return {"amd64": "x86_64", "x64": "x86_64", "aarch64": "arm64"}.get(name, name)
+
+
+def compatible_platform(worker: Worker, platform: str) -> bool:
+    parts = platform.lower().split("/")
+    if len(parts) < 2:
+        return False
+    return parts[0] == worker.os.lower() and architecture(parts[1]) == architecture(worker.arch)
+
+
 def incompatible(worker: Worker, job: Job) -> str | None:
     r = job.requirements.worker
     if r.os and r.os != worker.os:
         return "os"
-    if r.arch and r.arch != worker.arch:
+    if r.arch and architecture(r.arch) != architecture(worker.arch):
         return "arch"
     if not set(r.capabilities).issubset(worker.capabilities):
         return "capabilities"

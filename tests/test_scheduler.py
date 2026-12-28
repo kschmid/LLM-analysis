@@ -101,7 +101,10 @@ def test_static_and_dynamic_resource_limits(engine, mixed):
     engine.workspace.workers["worker-b"].capacity.cpu_vcpu = 5
     with engine.ownership():
         p = engine.prepare(mixed, EP)
-        assert any("cpu_vcpu" in r for r in p.problems)
+        assert any("cpu_vcpu" in r for r in p.unsupported.values())
+        assert not p.problems
+        mixed.entries[0].tasks = ["example-isolated-grading"]
+        mixed.benchmarks = mixed.entries[:1]
         with pytest.raises(Invalid):
             engine.submit(mixed, EP)
         assert not engine.plans
@@ -334,3 +337,30 @@ def test_pausing_discards_transient_placement_reason(engine, single):
         assert not engine.issue()
         engine.control("resume", pid)
         assert engine.issue().job.repetition == 2
+
+
+def test_mixed_plan_preserves_incompatible_coverage(engine, mixed):
+    engine.workspace.workers.pop("worker-b")
+    with engine.ownership():
+        preview = engine.prepare(mixed, EP)
+        assert len(preview.unsupported) == 4 and not preview.problems
+        assert all(reason == "worker-a/arch" for reason in preview.unsupported.values())
+        pid = engine.submit(mixed, EP)
+        first = engine.issue()
+        assert first.job.benchmark == "example-text"
+        engine.finish(first.active, PASS)
+    with engine.ownership():
+        while work := engine.issue():
+            assert work.job.benchmark == "example-text"
+            engine.finish(work.active, ZERO)
+        end = status(engine, pid)
+        assert end["state"] == "incomplete"
+        assert end["jobs"]["completed"] == 8 and end["jobs"]["incomplete"] == 4
+        rows = list(engine.archive.rows())
+        assert len(rows) == 12
+        skipped = [r for r in rows if r["grade_validity"] == "ungraded"]
+        assert len(skipped) == 4
+        assert all(
+            not row["attempt_id"] and not row["score"] and row["reason"] == "worker-a/arch"
+            for row in skipped
+        )

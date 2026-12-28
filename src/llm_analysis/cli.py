@@ -19,7 +19,7 @@ from .protocols import Artifacts, Result
 from .resources import Observation
 from .scheduler import Scheduler
 from .service import LocalService, Request, address, request
-from .state import FINISHED, LivePlan, Receipt, Snapshot
+from .state import FINISHED, LivePlan, Receipt, ReceiptEnvelope, Snapshot
 from .status import archived_status
 from .storage import Archive, Manifest, storage_at, verify
 
@@ -31,7 +31,7 @@ CONTRACTS: dict[str, type[Schema]] = {
     "manifest": Manifest,
     "observation": Observation,
     "artifacts": Artifacts,
-    "receipt": Receipt,
+    "receipt": ReceiptEnvelope,
     "snapshot": Snapshot,
     "plan-status": LivePlan,
     "request-window": RequestWindow,
@@ -60,6 +60,11 @@ def parser() -> argparse.ArgumentParser:
     v.add_argument("kind", choices=CONTRACTS)
     v.add_argument("path", type=Path)
     commands.add_parser("serve", help="run the foreground scheduler for offline fixtures")
+    restart = commands.add_parser(
+        "verified-restart", help="record an independently confirmed endpoint restart"
+    )
+    restart.add_argument("--endpoint", required=True)
+    restart.add_argument("--evidence", required=True)
     commands.add_parser("shutdown", help="drain running attempts and stop the scheduler")
     sub = commands.add_parser("submit", help="preview a plan, or submit with --apply")
     sub.add_argument("plan", type=Path)
@@ -134,10 +139,16 @@ async def _wait(root: Path, target: str, action: str) -> dict:
         if action == "pause" and target == "all":
             if any(p["blocker"] == "uncertain_ownership" for p in info["plans"]):
                 raise Conflict("Cannot confirm that all workers have stopped")
+            if not info["draining"]:
+                raise Conflict("Global pause was released by another client")
             if all(p["state"] == "paused" for p in info["plans"]) and info["draining"]:
                 return {"state": "paused"}
         elif info["state"] in FINISHED or (action == "pause" and info["state"] == "paused"):
             return info
+        elif info.get("blocker") == "uncertain_ownership":
+            raise Conflict("Cannot confirm worker ownership")
+        elif action == "pause" and info["state"] == "running":
+            raise Conflict("Pause was released by another client")
         await asyncio.sleep(0.2)
 
 
@@ -146,7 +157,13 @@ async def _submit(args: argparse.Namespace, config: Path) -> int:
         raise Invalid("--wait requires --apply")
     plan = load_config(args.plan, Plan)
     if not args.apply and not address(args.root).exists():
-        engine = Scheduler(load_workspace(config), args.root, simulated_usage)
+        workspace = load_workspace(config)
+        engine = Scheduler(
+            workspace,
+            args.root,
+            simulated_usage,
+            executor="local-fixture" if workspace.fixtures else "external",
+        )
         info = engine.prepare(plan, args.endpoint, rerun=args.rerun, effort=args.effort).summary()
     else:
         info = await request(
@@ -184,6 +201,8 @@ async def _submit(args: argparse.Namespace, config: Path) -> int:
             )
             if job.get("isolation_reason") and job["action"] == "run":
                 print(f"  Exclusive endpoint, one job ({job['isolation_reason']})")
+            if job.get("reason"):
+                print("  Unscored", job["reason"])
             if job.get("temporary_blockers"):
                 print("  Waiting for", ", ".join(job["temporary_blockers"]))
         for blocker in info["blockers"]:
@@ -199,6 +218,10 @@ async def run(args: argparse.Namespace) -> int:
     elif action == "validate":
         if args.kind == "installation":
             load_workspace(args.path)
+        elif args.kind == "receipt":
+            from .state import checked
+
+            checked(args.path, Receipt)
         else:
             load_config(args.path, CONTRACTS[args.kind])
         print(f"Valid {args.kind}")
@@ -216,6 +239,13 @@ async def run(args: argparse.Namespace) -> int:
     elif action == "serve":
         service = LocalService(load_workspace(config), args.root)
         await service.serve(signals=True)
+    elif action == "verified-restart":
+        _json(
+            await request(
+                args.root,
+                Request(action="verified-restart", endpoint=args.endpoint, evidence=args.evidence),
+            )
+        )
     elif action == "shutdown":
         await request(args.root, Request(action="shutdown"))
     elif action == "submit":

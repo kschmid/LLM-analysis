@@ -21,6 +21,7 @@ FINISHED = frozenset({"completed", "cancelled", "incomplete"})
 
 
 class Reuse(Schema):
+    identity: SHA | None = None
     run_id: Name
     job_id: Name
     attempt_id: Name
@@ -48,6 +49,12 @@ class Receipt(Versioned):
     observations: list[Observation] = Field(default_factory=list)
 
 
+class ReceiptEnvelope(Receipt):
+    """JSON wire format since 0.1.2. The digest covers all fields except itself."""
+
+    checksum: SHA = Field(alias="_sha256")
+
+
 class Completed(Schema):
     id: Name
     checksum: SHA
@@ -65,7 +72,24 @@ class Progress(Schema):
     reused: Reuse | None = None
 
 
+EventKind = Literal["successful_run", "verified_restart"]
+
+
+class Resolution(Schema):
+    kind: EventKind
+    at: Text
+    evidence: Name
+
+
+class Incident(Schema):
+    endpoint: Name
+    at: Text
+    resolve_on: list[EventKind]
+    resolution: Resolution | None = None
+
+
 class LivePlan(Versioned):
+    incidents: dict[Name, Incident] = Field(default_factory=dict)
     id: Name
     endpoint_id: Name
     executor: Name
@@ -81,6 +105,8 @@ class LivePlan(Versioned):
 
 
 class Snapshot(Versioned):
+    incidents: dict[Name, Incident] = Field(default_factory=dict)
+    latest_success: dict[Name, Resolution] = Field(default_factory=dict)
     plans: dict[Name, LivePlan] = Field(default_factory=dict)
     history: Calibration = Field(default_factory=dict)
     generation: Count = 0
@@ -89,9 +115,17 @@ class Snapshot(Versioned):
 T = TypeVar("T", bound=Schema)
 
 
-def checked(path: Path, model: type[T], checksum: str | None = None) -> T:
+def checked(
+    path: Path, model: type[T], checksum: str | None = None, *, pending_receipt: bool = False
+) -> T:
     data = read_json(path)
     try:
+        # Pre-0.1.2 receipts are acceptable with an enclosing snapshot or archive
+        # hash. During crash recovery there is no enclosing hash yet.
+        if model is Receipt and ("_sha256" in data or pending_receipt):
+            embedded = data.pop("_sha256", None)
+            if embedded != digest(data):
+                raise IntegrityError(f"Receipt checksum mismatch: {path}")
         if checksum is not None and digest(data) != checksum:
             raise IntegrityError(f"Checksum mismatch: {path}")
         return model.model_validate(data)
@@ -169,7 +203,9 @@ class StateStore:
         if not (self.path / "initialized").exists():
             write_json(self.path / "initialized", {"schema_version": 1}, replace=False)
 
-    def publish(self, spec: Resolved, reuse: dict[str, Reuse], executor: str) -> LivePlan:
+    def publish(
+        self, spec: Resolved, reuse: dict[str, Reuse], executor: str, unsupported: dict[str, str]
+    ) -> LivePlan:
         self._require_owner()
         folder = self.plans / spec.id
         data = spec.model_dump()
@@ -178,9 +214,12 @@ class StateStore:
         for job in spec.jobs:
             write_json(folder / "jobs" / job.id / "job.json", job.model_dump(), replace=False)
             source = reuse.get(job.id)
-            jobs[job.id] = (
-                Progress(state="completed", reused=source) if source is not None else Progress()
-            )
+            if source is not None:
+                jobs[job.id] = Progress(state="completed", reused=source)
+            elif job.id in unsupported:
+                jobs[job.id] = Progress(state="incomplete", blocked=unsupported[job.id])
+            else:
+                jobs[job.id] = Progress()
         return LivePlan(
             id=spec.id,
             endpoint_id=spec.endpoint_id,
@@ -228,7 +267,7 @@ class StateStore:
         )
         write_json(
             self.receipt_path(active.claim.plan, active.claim.job, active.id),
-            receipt.model_dump(),
+            {**receipt.model_dump(), "_sha256": digest(receipt.model_dump())},
             replace=False,
         )
         return receipt
@@ -236,7 +275,12 @@ class StateStore:
     def load_receipt(
         self, plan: str, job: str, attempt: str, checksum: str | None = None
     ) -> Receipt:
-        receipt = checked(self.receipt_path(plan, job, attempt), Receipt, checksum)
+        receipt = checked(
+            self.receipt_path(plan, job, attempt),
+            Receipt,
+            checksum,
+            pending_receipt=checksum is None,
+        )
         a = receipt.active
         if (a.claim.plan, a.claim.job, a.id) != (plan, job, attempt):
             raise IntegrityError("Attempt receipt ID mismatch")

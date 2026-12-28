@@ -1,4 +1,4 @@
-# Shared core 0.1.1
+# Shared core 0.1.2
 
 This guide covers the working interfaces. The [architecture](../architecture/LLM-ANALYSIS.md) also describes later work. The core runs on a local POSIX filesystem with advisory locking, hard links, atomic rename, directory synchronization and Unix sockets. No model server, database, container daemon or GPU is required for the [example](../README.md#run-the-offline-example).
 
@@ -132,3 +132,12 @@ uv run --locked pytest -q
 ```
 
 The tests use temporary roots, local subprocesses and Unix sockets. They require no live credentials or endpoints. The suite covers conflicting submissions, reservations, immediate and graceful controls, process death, late reports, archive publication failures, damaged artifacts and offline reuse. Real harness integration, host provisioning, endpoint telemetry, scheduling across a network and comparative scoring remain separate work.
+
+## Operating notes from the first review
+
+- A B job receives a window that remains safe for a feasible group of concurrent jobs. `Work.request_window(formatted_tokens, consumed)` accounts for the complete rendered request, any published budgets and the real endpoint ceiling. Serialized work, unsupported tasks and previously completed jobs do not consume slots. A reduced context has a distinct observation key. The attempt receipt records the selected context and worker.
+- A mixed plan continues independent work when a job cannot fit on any configured worker. Inspect `items[].blocker` and incomplete coverage. A temporary resource shortage keeps eligible tasks pending. Admission checks image OS and CPU architecture alongside native worker requirements.
+- An impaired measurement invalidates the affected calibration. A defined maximum remains binding. An unbounded component reports `review_required/pressure-ID/component/metric`. Inspect the incident and enter a reviewed amount in the private resource policy, for example `reviewed_estimates: {pressure-ID: {memory_mib: 2048}}`. Restart the scheduler to load the configuration. Repeated impairment creates a fresh review ID.
+- An observed outage is diagnostic only. The recovery policy specifies whether a successful later attempt on that endpoint or an independently confirmed restart resolves it. To record the latter, use `llm-analysis verified-restart --endpoint demo-hosted --evidence ticket-42` with the ID of an actual confirmation. This command never restarts a service. Transfer `archive/diagnostics/` alongside the individual archives for resolutions observed after publication. A lone archive reports incidents as of publication.
+- A receipt contains a SHA-256 digest covering all other fields. A pending receipt without the digest cannot establish a grade after a crash. Previously committed receipts remain readable with their enclosing checksum. Unexpected temporary receipt contents are preserved in `state/quarantine/`. Archive verification checks each receipt against the committed attempt, its native evidence and its CSV grade.
+- Reuse also requires the same declared executor. Give changed adapter behavior a new executor or harness version. Use `endpoint.api_key` or `endpoint.credential_env` for credentials. Use the typed serving settings for deployment details or `serving_config_sha256` for a digest of additional nonsecret measurement settings. Keep addresses in the endpoint configuration.

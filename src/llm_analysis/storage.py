@@ -32,6 +32,7 @@ from .planning import Job, Resolved
 from .protocols import SHA
 from .state import (
     FINISHED,
+    Incident,
     LivePlan,
     Receipt,
     Reuse,
@@ -157,11 +158,18 @@ def _rows(spec: Resolved, job: Job, receipt: Receipt, retry: bool) -> tuple[dict
         "started_at": active.started_at,
         "finished_at": receipt.finished_at,
     }
+    metrics = canonical(result.measurements) if result.measurements else b""
+    if len(metrics) > 32768:
+        # The complete observations already live in the checksummed receipt.
+        metrics = canonical({"$ref": f"attempts/{active.id}.json#/result/measurements"})
     row = {
         **_base_row(spec, job),
         **common,
+        "identity": spec.effective_identity(
+            job, active.claim.context if active.claim.reserved_parallelism else None
+        ),
         **result.model_dump(exclude={"retryable", "measurements"}),
-        "measurements": canonical(result.measurements).decode() if result.measurements else None,
+        "measurements": metrics.decode() or None,
         "retry": retry,
         "status": {"valid": "graded", "not_applicable": "measured"}.get(
             result.grade_validity, "ungraded"
@@ -183,6 +191,31 @@ def _rows(spec: Resolved, job: Job, receipt: Receipt, retry: bool) -> tuple[dict
         for obs in receipt.observations
     ]
     return row, resources or [{**common, **reservation}]
+
+
+def result_rows(folder: Path, run: str) -> Iterator[dict[str, str]]:
+    path = folder / "results.csv"
+    # Older archives can contain large inline measurements. Restore the process
+    # CSV limit between records, even if a caller stops iterating early.
+    file_size = path.stat().st_size
+    with path.open(newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        if reader.fieldnames != RESULT_FIELDS:
+            raise IntegrityError(f"Unexpected result columns in {run}")
+        while True:
+            previous = csv.field_size_limit()
+            try:
+                csv.field_size_limit(max(file_size, previous))
+                row = next(reader, None)
+            except (csv.Error, UnicodeError):
+                raise IntegrityError(f"Malformed result CSV in {run}") from None
+            finally:
+                csv.field_size_limit(previous)
+            if row is None:
+                break
+            if row["run_id"] != run or None in row or None in row.values():
+                raise IntegrityError(f"Inconsistent catalog row in {run}")
+            yield row
 
 
 def verify(folder: Path) -> Manifest:
@@ -219,6 +252,49 @@ def verify(folder: Path) -> Manifest:
         or manifest.artifacts != {k: v.artifacts.model_dump() for k, v in plan.protocols.items()}
     ):
         raise IntegrityError("Manifest conflicts with run records")
+    if set(live.jobs) != {job.id for job in plan.jobs}:
+        raise IntegrityError("Archive job list differs from the accepted plan")
+    expected = {}
+    definitions = {job.id: job for job in plan.jobs}
+    native = {k: v for k, v in files.items() if k.startswith("native/")}
+    for job_id, progress in live.jobs.items():
+        for ref in progress.attempts:
+            receipt = checked(folder / "attempts" / f"{ref.id}.json", Receipt, ref.checksum)
+            a = receipt.active
+            if (a.id, a.claim.job, a.claim.plan) != (ref.id, job_id, plan.id):
+                raise IntegrityError("Archived receipt belongs to a different attempt")
+            if ref.id in expected:
+                raise IntegrityError("Repeated attempt ID")
+            identity = plan.effective_identity(
+                definitions[job_id], a.claim.context if a.claim.reserved_parallelism else None
+            )
+            expected[ref.id] = (
+                job_id,
+                receipt.result.grade_validity,
+                receipt.result.score,
+                identity,
+            )
+            prefix = f"native/{job_id}/{ref.id}/"
+            if any(native.pop(prefix + key, None) != value for key, value in receipt.files.items()):
+                raise IntegrityError("Archived native evidence differs from the committed receipt")
+    if native:
+        raise IntegrityError("Unreferenced native evidence")
+    for row in result_rows(folder, plan.id):
+        if row["status"] == "reused" or not row["attempt_id"]:
+            continue
+        try:
+            score = float(row["score"]) if row["score"] else None
+        except ValueError:
+            raise IntegrityError("Malformed grade in results") from None
+        if expected.pop(row["attempt_id"], None) != (
+            row["job_id"],
+            row["grade_validity"],
+            score,
+            row["identity"],
+        ):
+            raise IntegrityError("Archive result differs from the committed receipt")
+    if expected:
+        raise IntegrityError("Missing attempt rows")
     return manifest
 
 
@@ -249,6 +325,25 @@ class Archive:
         self.root = root / storage.archive
         self.catalog = root / storage.catalog
 
+    def persist_incidents(self, incidents: dict[str, Incident]) -> None:
+        if not incidents:
+            return
+        path = self.root / "diagnostics" / "incidents.json"
+        payload = {key: event.model_dump() for key, event in incidents.items()}
+        record = {"schema_version": 1, "incidents": payload, "sha256": digest(payload)}
+        if not path.exists() or read_json(path) != record:
+            write_json(path, record)
+
+    def incidents(self) -> dict[str, Incident]:
+        path = self.root / "diagnostics" / "incidents.json"
+        if not path.exists():
+            return {}
+        record = read_json(path)
+        payload = record.get("incidents")
+        if not isinstance(payload, dict) or record.get("sha256") != digest(payload):
+            raise IntegrityError("Invalid endpoint diagnostics")
+        return {key: Incident.model_validate(value) for key, value in payload.items()}
+
     def reconcile_staging(self, store: StateStore, active: set[str]) -> None:
         """Finish cleanup interrupted after dropping a plan from the live snapshot."""
         if not store.owned:
@@ -272,6 +367,25 @@ class Archive:
         jobs = {f"jobs/{job.id}/job.json": digest(job.model_dump()) for job in spec.jobs}
         path = store.plans / run
         for name, checksum in evidence_files(path).items():
+            if re.fullmatch(r"jobs/job-[a-f0-9]{32}/attempts/\.tmp-[a-zA-Z0-9_-]+", name):
+                orphan = path / name
+                # A crash can leave an extra hard link after atomic publication.
+                # Preserve unlinked temporary evidence outside disposable staging.
+                if not any(
+                    manifest.files.get("attempts/" + other.name) == checksum
+                    and other.samefile(orphan)
+                    for other in orphan.parent.glob("attempt-*.json")
+                ):
+                    dest = store.path / "quarantine" / run / name
+                    mkdir(dest.parent)
+                    if dest.exists() and not dest.samefile(orphan):
+                        raise IntegrityError(f"Quarantine collision in {run}")
+                    if not dest.exists():
+                        os.link(orphan, dest)
+                        sync_dir(dest.parent)
+                orphan.unlink()
+                sync_dir(orphan.parent)
+                continue
             if name in jobs and digest(read_json(path / name)) == jobs[name]:
                 continue
             if name == "plan.json":
@@ -302,29 +416,28 @@ class Archive:
                 raise IntegrityError("Archive root is not a directory")
             yield from sorted(self.root.glob("plan-*"))
 
-    def rows(self) -> Iterator[dict[str, str]]:
+    def rows(self, executor: str | None = None) -> Iterator[dict[str, str]]:
         # The CSV is always projected from verified, immutable run directories.
         for folder in self.runs():
             self.verify(folder.name)
-            with (folder / "results.csv").open(newline="", encoding="utf-8") as stream:
-                reader = csv.DictReader(stream)
-                if reader.fieldnames != RESULT_FIELDS:
-                    raise IntegrityError(f"Unexpected result columns in {folder.name}")
-                for row in reader:
-                    if row["run_id"] != folder.name or None in row or None in row.values():
-                        raise IntegrityError(f"Inconsistent catalog row in {folder.name}")
-                    if row["status"] != "reused":
-                        yield row
+            if executor and checked(folder / "status.json", LivePlan).executor != executor:
+                continue
+            for row in result_rows(folder, folder.name):
+                if row["status"] != "reused":
+                    yield row
 
-    def reuse_index(self) -> dict[tuple[str, int], Reuse]:
+    def reuse_index(self, executor: str = "external") -> dict[tuple[str, int], Reuse]:
         index: dict[tuple[str, int], Reuse] = {}
-        for row in self.rows():
+        for row in self.rows(executor):
+            if row["category"] in ("benchmark_defect", "configuration_error", "unknown"):
+                continue
             if row["grade_validity"] not in ("valid", "not_applicable"):
                 continue
             key = row["identity"], int(row["repetition"])
             old = index.get(key)
             if old is None or old.finished_at < row["finished_at"]:
                 index[key] = Reuse(
+                    identity=row["identity"],
                     run_id=row["run_id"],
                     job_id=row["job_id"],
                     attempt_id=row["attempt_id"],
@@ -363,6 +476,8 @@ class Archive:
             folder = self.folder(source.run_id)
             if source.run_id not in sources:
                 manifest = self.verify(source.run_id)
+                if checked(folder / "status.json", LivePlan).executor != live.executor:
+                    raise IntegrityError("Executor changed since the reused observation")
                 original = checked(folder / "plan.yaml", Resolved, manifest.spec_sha256)
                 sources[source.run_id] = {j.id: j for j in original.jobs}
             item = sources[source.run_id].get(source.job_id)
@@ -370,6 +485,13 @@ class Archive:
             if (
                 item is None
                 or item.observation != job.observation
+                or spec.effective_identity(
+                    job,
+                    receipt.active.claim.context
+                    if receipt.active.claim.reserved_parallelism
+                    else None,
+                )
+                != (source.identity or job.identity)
                 or receipt.active.claim.plan != source.run_id
                 or receipt.active.claim.job != source.job_id
                 or receipt.active.id != source.attempt_id
@@ -392,6 +514,7 @@ class Archive:
             path / "environment.json",
             {
                 "runtime": spec.submitted_with.model_dump(),
+                "executor": live.executor,
                 "protocols": {k: p.model_dump() for k, p in spec.protocols.items()},
             },
         )
@@ -408,6 +531,7 @@ class Archive:
                     {
                         **_base_row(spec, job),
                         "status": "reused",
+                        "identity": source.identity or job.identity,
                         "source_run_id": source.run_id,
                         "source_job_id": source.job_id,
                         "attempt_id": source.attempt_id,
@@ -431,7 +555,8 @@ class Archive:
                 row, samples = _rows(spec, job, receipt, ref.retry)
                 results.append(row)
                 resources.extend(samples)
-                write_json(path / "attempts" / f"{ref.id}.json", receipt.model_dump())
+                source_file = store.receipt_path(live.id, job.id, ref.id)
+                atomic_bytes(path / "attempts" / f"{ref.id}.json", source_file.read_bytes())
                 dest = path / row["evidence"]
                 shutil.copytree(store.native(receipt.active), dest, symlinks=True)
                 if evidence_files(dest) != receipt.files:
@@ -461,7 +586,7 @@ class Archive:
         mkdir(self.root)
         if target.exists():
             self.verify(live.id)
-            if read_json(target / "status.json") != live.model_dump():
+            if checked(target / "status.json", LivePlan) != live:
                 raise IntegrityError("Existing archive differs from final scheduler state")
             return target
         tmp = Path(tempfile.mkdtemp(dir=self.root, prefix=f".stage-{live.id}-"))

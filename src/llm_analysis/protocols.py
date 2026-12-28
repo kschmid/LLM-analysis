@@ -162,10 +162,17 @@ class Result(Schema):
             raise ValueError("missing grade needs a failure category")
         if (
             self.category
-            in ("endpoint_unavailable", "operator_interruption", "infrastructure_failure")
+            in (
+                "endpoint_unavailable",
+                "operator_interruption",
+                "infrastructure_failure",
+                "benchmark_defect",
+                "configuration_error",
+                "unknown",
+            )
             and self.score is not None
         ):
-            raise ValueError("technical incidents cannot be scored")
+            raise ValueError("incidents and disputed grades cannot be scored")
         if self.retryable and (
             self.grade_validity != "ungraded"
             or self.category not in ("infrastructure_failure", "endpoint_unavailable")

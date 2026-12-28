@@ -91,7 +91,11 @@ def test_calibration_same_task_different_endpoint_only(workspace, single, mixed)
     assert demand(other, workspace.resources, history).memory_mib == 128
     obs.impaired = ["memory_mib"]
     learn(history, a, [obs], valid=False)
-    assert demand(b, workspace.resources, history).memory_mib == 128
+    with pytest.raises(Invalid, match="review_required"):
+        demand(b, workspace.resources, history)
+    approval = next(sample.review_id for sample in history.values() if sample.review_id)
+    workspace.resources.reviewed_estimates[approval] = Limits(memory_mib=512)
+    assert demand(b, workspace.resources, history).memory_mib == 512
 
 
 def test_calibration_survives_restart(engine, single):
@@ -173,7 +177,13 @@ def test_observed_pressure_discards_only_affected_calibration(workspace, single,
     before = demand(job, workspace.resources, h)
     setattr(obs, indicator, True if indicator == "io_pressure" else 1)
     learn(h, job, [obs], valid=False)
-    assert len(h) == 2
+    assert len(h) == 3
+    with pytest.raises(Invalid, match="review_required"):
+        demand(job, workspace.resources, h)
+    (review,) = [sample.review_id for sample in h.values() if sample.review_id]
+    workspace.resources.reviewed_estimates[review] = Limits(
+        cpu_vcpu=0.4, memory_mib=512, disk_mib=25
+    )
     after = demand(job, workspace.resources, h)
     assert getattr(after, metric) > getattr(before, metric)
-    assert getattr(after, metric) == getattr(workspace.resources.fallbacks["api_request"], metric)
+    assert getattr(after, metric) == getattr(workspace.resources.reviewed_estimates[review], metric)

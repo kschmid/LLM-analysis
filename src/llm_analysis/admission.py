@@ -12,6 +12,7 @@ from .resources import (
     Calibration,
     Reservation,
     Sample,
+    compatible_platform,
     endpoint_blocker,
     incompatible,
     reservation,
@@ -28,6 +29,7 @@ class Preview:
     reuse: dict[str, Reuse]
     problems: list[str]
     active_plan: str | None
+    unsupported: dict[str, str]
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -38,6 +40,7 @@ class Preview:
             "reusable": len(self.reuse),
             "rerun": self.spec.rerun,
             "blockers": self.problems,
+            "unsupported": len(self.unsupported),
             "active_plan": self.active_plan,
         }
 
@@ -67,11 +70,18 @@ def placements(
         if failure is None:
             images = samples[worker.id].images
             for image in artifacts.images:
+                if not compatible_platform(worker, image.platform):
+                    failure = f"image_platform/{image.platform}"
+                    break
                 if image.reference not in images.get(image.platform, []):
                     failure = f"missing_image/{image.platform}/{image.reference}"
                     break
         if failure is None:
-            demand = reservation(worker, spec.id, job, workspace.resources, history)
+            try:
+                demand = reservation(worker, spec.id, job, workspace.resources, history)
+            except Invalid as exc:
+                blockers.append(f"{worker.id}/{exc}")
+                continue
             failure = worker_blocker(
                 worker, workspace.resources, claims, demand, samples[worker.id]
             )
@@ -81,6 +91,49 @@ def placements(
         blockers.append(f"{worker.id}/{failure}")
     fits.sort(key=lambda c: sum(item.worker == c.worker for item in claims))
     return fits, blockers
+
+
+def forecast(
+    workspace: Workspace,
+    spec: Resolved,
+    jobs: Iterator[Job],
+    history: Calibration,
+    claims: list[Reservation],
+    samples: dict[str, Sample],
+    datasets: DatasetCache,
+) -> dict[str, Reservation]:
+    """Pack one feasible group under the same rules as the next dispatch."""
+    if spec.ordered:
+        return {}
+    chosen: dict[str, Reservation] = {}
+    points = spec.system["operating_points"]
+    limit = max(p["parallelism"] for p in points)
+    streams = sum(c.streams for c in claims if c.plan == spec.id)
+    locks = {k for c in claims for k in c.locks}
+    for job in jobs:
+        if streams >= limit or (chosen and job.requirements.exclusive):
+            break
+        if locks.intersection(job.requirements.locks):
+            continue
+        options, _ = placements(
+            workspace, spec, job, history, [*claims, *chosen.values()], samples, datasets
+        )
+        if not options:
+            continue
+        choice = options[0]
+        chosen[job.id] = choice
+        streams += choice.streams
+        locks.update(choice.locks)
+        if choice.exclusive:
+            break
+    if chosen:
+        # Never charge queued or serialized work against this context. Later
+        # arrivals must preserve each active reservation until release.
+        context = max(p["context"] for p in points if p["parallelism"] >= streams)
+        for item in chosen.values():
+            item.reserved_parallelism = streams
+            item.context = context
+    return chosen
 
 
 def preview(
@@ -97,6 +150,8 @@ def preview(
     entries = []
     reused = {}
     problems = []
+    unsupported = {}
+    blocked = {}
     if active_plan:
         problems.append(f"Endpoint already assigned to {active_plan}")
     for job in spec.jobs:
@@ -131,9 +186,60 @@ def preview(
                 if not ready:
                     entry["temporary_blockers"] = held
             else:
-                problems.append(f"{job.benchmark}/{job.task}: {', '.join(reasons)}")
+                entry["reason"] = ", ".join(reasons)
+                if any(
+                    marker in entry["reason"]
+                    for marker in (
+                        "missing_image/",
+                        "missing_or_corrupt_dataset/",
+                        "review_required/",
+                        "No fallback",
+                    )
+                ):
+                    blocked[job.id] = entry["reason"]
+                    entry["action"] = "blocked"
+                else:
+                    entry["action"] = "unsupported"
+                    unsupported[job.id] = entry["reason"]
         entries.append(entry)
-    return Preview(spec, entries, reused, problems, active_plan)
+    if not spec.ordered:
+        # A solitary item keeps the full profile after reuse or exclusions.
+        # Only match a reduced-window observation when that window is planned.
+        eligible = {j.id for j in spec.jobs} - reused.keys() - unsupported.keys() - blocked.keys()
+        for match in (True, False):
+            pending = {
+                j.id: (item, j)
+                for item, j in zip(entries, spec.jobs, strict=True)
+                if j.id in eligible
+            }
+            while pending:
+                group = forecast(
+                    workspace, spec, (j for _, j in pending.values()), history, [], idle, datasets
+                )
+                if not group:
+                    raise Invalid("No feasible operating point for validated jobs")
+                for job_id, claim in group.items():
+                    item, job = pending.pop(job_id)
+                    item["reserved_context"] = claim.context
+                    identity = spec.effective_identity(job, claim.context)
+                    item["identity"] = identity
+                    origin = (
+                        index.get((identity, job.repetition)) if spec.reusable and match else None
+                    )
+                    if origin:
+                        reused[job.id] = origin
+                        item.update(action="reuse", source_run_id=origin.run_id)
+            if not eligible.intersection(reused):
+                break
+            eligible -= reused.keys()
+    # Independent B tasks can still complete when some items require a different
+    # worker. Reject a wholly unusable plan or a broken ordered sequence.
+    refused = {**unsupported, **blocked}
+    if spec.ordered or len(refused) == len(entries):
+        problems.extend(
+            f"{j.benchmark}/{j.task}: {refused[j.id]}" for j in spec.jobs if j.id in refused
+        )
+    return Preview(spec, entries, reused, problems, active_plan, unsupported)
 
 
 def candidates(spec: Resolved, live: LivePlan) -> Iterator[Job]:

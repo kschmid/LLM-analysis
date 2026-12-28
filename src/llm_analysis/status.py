@@ -7,7 +7,7 @@ from .files import Invalid, now, read_json
 from .planning import Job, Resolved
 from .resources import METRICS, remaining, reserved
 from .scheduler import Scheduler
-from .state import LivePlan, Progress, checked
+from .state import LivePlan, Progress, Snapshot, checked
 from .storage import Archive
 
 
@@ -47,7 +47,9 @@ def _job(job: Job, progress: Progress, stamp: str) -> dict[str, Any]:
     return row
 
 
-def _plan(live: LivePlan, spec: Resolved, stamp: str, *, detail: bool) -> dict[str, Any]:
+def _plan(
+    live: LivePlan, spec: Resolved, stamp: str, *, detail: bool, snapshot: Snapshot
+) -> dict[str, Any]:
     counts = dict.fromkeys(
         ["pending", "running", "blocked", "completed", "incomplete", "cancelled"], 0
     )
@@ -78,7 +80,13 @@ def _plan(live: LivePlan, spec: Resolved, stamp: str, *, detail: bool) -> dict[s
             items.append(_job(job, progress, stamp))
         for attempt in progress.attempts:
             if attempt.category == "endpoint_unavailable":
+                observed = snapshot.incidents.get(attempt.id) or live.incidents.get(attempt.id)
                 success = next((s for s in successes if s[0] > attempt.finished_at), None)
+                kind = "successful_run" if success else None
+                if observed:
+                    event = observed.resolution
+                    success = (event.at, event.evidence) if event else None
+                    kind = event.kind if event else None
                 incidents.append(
                     {
                         "attempt_id": attempt.id,
@@ -87,7 +95,11 @@ def _plan(live: LivePlan, spec: Resolved, stamp: str, *, detail: bool) -> dict[s
                         "observed_at": attempt.finished_at,
                         "status": "resolved" if success else "open",
                         "resolved_at": success[0] if success else None,
-                        "resolution_attempt_id": success[1] if success else None,
+                        "resolution_attempt_id": success[1]
+                        if success and kind == "successful_run"
+                        else None,
+                        "resolution": kind,
+                        "resolution_evidence": success[1] if success else None,
                         "include_in_scoring": False,
                         "include_in_reliability": False,
                     }
@@ -142,14 +154,15 @@ def status(engine: Scheduler, target: str | None = None) -> dict[str, Any]:
             "draining": engine.draining,
             "workers": _workers(engine),
             "plans": [
-                _plan(p, engine.specs[p.id], stamp, detail=False) for p in engine.plans.values()
+                _plan(p, engine.specs[p.id], stamp, detail=False, snapshot=engine.snapshot)
+                for p in engine.plans.values()
             ],
         }
     for live in engine.plans.values():
         if target == live.id:
             return {
                 **data,
-                **_plan(live, engine.specs[live.id], stamp, detail=True),
+                **_plan(live, engine.specs[live.id], stamp, detail=True, snapshot=engine.snapshot),
                 "workers": _workers(engine),
             }
         if target in live.jobs:
@@ -174,7 +187,16 @@ def archived_status(archive: Archive, target: str) -> dict[str, Any]:
             completed = checked(folder / "status.json", LivePlan)
             spec = checked(folder / "plan.yaml", Resolved, completed.spec_sha256)
             if completed.id == target:
-                return {**data, **_plan(completed, spec, stamp, detail=True)}
+                return {
+                    **data,
+                    **_plan(
+                        completed,
+                        spec,
+                        stamp,
+                        detail=True,
+                        snapshot=Snapshot(incidents=archive.incidents()),
+                    ),
+                }
             job = next(item for item in spec.jobs if item.id == target)
             return {**data, "plan_id": completed.id, **_job(job, completed.jobs[target], stamp)}
     raise Invalid(f"Unknown plan or job: {target}")

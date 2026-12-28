@@ -2,7 +2,7 @@
 
 LLM Analysis is designed to compare language model deployments across machines, engine versions, quantizations and hosted APIs. A saved measurement should let you reassess a result even after the original endpoint goes offline.
 
-**Version 0.1.1** implements the shared Python core, configuration schemas, scheduler and filesystem archives. The bundled CLI executor runs synthetic jobs offline. Actual model measurements, Harbor and EvalScope execution, remote worker transport, comparison and visualization are separate implementation steps.
+**Version 0.1.2** implements the shared Python core, configuration schemas, scheduler and filesystem archives. The bundled CLI executor runs synthetic jobs offline. Actual model measurements, Harbor and EvalScope execution, remote worker transport, comparison and visualization are separate implementation steps.
 
 ## Run the offline example
 

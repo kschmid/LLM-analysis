@@ -35,6 +35,8 @@ def test_shared_snapshot_and_image_recheck(engine, single, tmp_path):
         assert "missing_image" in status(engine, pid)["items"][0]["blocker"]
         local[image.platform] = [image.reference]
         job = engine.issue()
+        assert job.worker.id == "worker-b"
+        assert job.active.claim.worker_profile == job.worker
         engine.finish(job.active, PASS)
         second = engine.submit(single, EP, rerun=True)
         engine.finish(engine.issue().active, PASS)
