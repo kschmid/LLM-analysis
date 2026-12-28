@@ -1,0 +1,16 @@
+{
+  "datasets": [
+    {
+      "id": "example-text",
+      "revision": "demo-1",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "images": [
+    {
+      "role": "verifier",
+      "platform": "linux/amd64",
+      "reference": "registry.example.invalid/demo/verifier@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ]
+}

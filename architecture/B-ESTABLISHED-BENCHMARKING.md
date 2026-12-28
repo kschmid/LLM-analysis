@@ -179,9 +179,9 @@ Test cold starts, capped estimates, unbounded sidecars, a larger verifier, simul
 
 Initialize selected benchmark revisions before execution. Resolve upstream definitions and prepare the complete task set for each target platform. Include registry metadata, datasets and media, grading data, harnesses, agent tools, interpreters, sandbox images, verifiers and supplementary services. Preload or disable optional network lookups such as model metadata updates.
 
-Use the runtime's native image store and layer reuse. Build or fetch each required artifact once per distinct identity and platform. Save a versioned manifest of exact revisions, checksums, resolved image digests, local build identities, base images, build inputs and package locks. Keep the required artifacts available for replay. A digest identifies an artifact but cannot restore a deleted copy.
+Use the runtime's native image store and layer reuse. Build or fetch each required artifact once per distinct identity and platform. Save a versioned manifest of exact revisions, checksums, resolved image digests, local build identities, base images, build inputs and package locks. Check artifact availability before replay according to [section 7](#7-result-storage-and-provenance). A digest identifies an artifact but cannot restore a deleted copy.
 
-Repeated initialization verifies existing content and fills gaps. An explicit update creates a new manifest. Preserve previous revisions for replay and keep active runs bound to their original manifest. Preview missing dependencies and disk requirements before applying changes.
+Repeated initialization verifies existing content and fills gaps. An explicit update creates a new manifest. Preserve previous manifests and keep active runs bound to their original manifest. Preview missing dependencies and disk requirements before applying changes.
 
 ### 5.2 Network access by role
 
@@ -264,3 +264,47 @@ Resume at the smallest independently recoverable unit. Use a checkpoint only if 
 Apply the [configured retry budget](../examples/recovery.yaml) to eligible infrastructure failures across restarts. Record every retry reason. Respect protocol limits, including published timeouts. Never retry a valid model failure automatically. When retries are exhausted, preserve the incomplete outcome and expose it in status.
 
 Test crashes during a graceful pause, after grading but before cleanup, and during retry. Verify that explicit pauses survive restart, active work resumes once, immediate cancellation stays terminal and a planned reboot preserves pending jobs.
+
+## 7. Result storage and provenance
+
+### 7.1 Filesystem archive
+
+Store each run under a stable ID. A run must remain readable after transfer to another machine without the original endpoint, scheduler, container runtime or database. Keep comparisons, policy evaluations and visualizations outside the measurement archive.
+
+```text
+archive/RUN_ID/
+  manifest.json
+  system.json
+  plan.yaml
+  environment.json
+  resources.csv
+  results.csv
+  native/
+results.csv
+analysis/
+```
+
+Preserve the framework's original output tree under `native/`, with distinct paths for attempts. Retain Harbor job and trial configurations, locks, trajectories, logs, artifacts and verifier results. Retain EvalScope configurations, predictions, reviews, traces, logs and reports where produced. Reference native evidence from normalized rows instead of copying large payloads into CSV. Exclude secrets at collection, restrict access to raw evidence and mark any necessary redactions in exported copies.
+
+### 7.2 Additional records
+
+| File | Required contents |
+|---|---|
+| `manifest.json` | Format version, run ID, timestamps, completion state, artifact references and relative paths with SHA-256 checksums for every archived file except the manifest itself. |
+| `system.json` | Endpoint and deployment identity, model revision, quantization, engine build, hardware, runtime and provider details where available. |
+| `plan.yaml` | Resolved plan, original selection, protocol, effective settings, budgets and repetitions. |
+| `environment.json` | Framework and adapter versions, task and scorer revisions, image identities by role, network policies and observed dependency changes. |
+| `resources.csv` | Timestamped samples by job, attempt and phase, including actual concurrency, reservations, usage and pressure. |
+| `results.csv` | One row per item and attempt with run, plan, job, repetition and attempt IDs, timing, outcome, grade validity, score, retry or interruption reason and native evidence path. |
+
+Persist evidence incrementally for recovery. Verify checksums before publishing an immutable archive, including partial and cancelled runs. Keep missing grades distinct from valid zeros. Record any later correction separately. Rebuild the global `results.csv` from verified run records and replace it atomically. Rebuilding the catalog must preserve attempt identities and avoid counting retries as extra repetitions.
+
+### 7.3 Shared datasets and image retention
+
+Use the [storage policy](../examples/storage.yaml) and [example artifact references](../examples/artifact-references.json). The example digests are synthetic placeholders.
+
+- **Datasets** — keep one immutable copy per content checksum in shared storage, subject to redistribution and access restrictions. Reference a file checksum or a checksummed manifest for a multi-file snapshot. Keep the revision and retrieval source.
+- **Container images** — use the runtime's existing layer store. Record platform and immutable registry digest or local image ID, plus build provenance for local images. Never copy images into run directories. Disable automatic image exports. An operator may explicitly preserve selected hard-to-recover images once in shared storage after checking additional disk requirements.
+- **Availability** — verify references before replay. If an image is missing, report its identity and block the affected replay until initialization restores and verifies it. Never silently substitute a newer tag. A local image ID alone cannot retrieve an image from a registry. Missing execution artifacts do not invalidate existing grades or prevent analysis supported by the archived evidence.
+
+Test transfer to a machine without Docker, catalog reconstruction, corrupted evidence, an unavailable image and two runs sharing a dataset and image without additional artifact copies.

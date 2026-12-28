@@ -1,0 +1,11 @@
+# Synthetic scheduler paths relative to the configured storage root.
+archive: archive
+catalog: results.csv
+derived: analysis
+datasets:
+  store: artifacts/datasets
+  checksum: sha256
+images:
+  store: runtime
+  export: disabled
+  on_missing: report_and_block_replay

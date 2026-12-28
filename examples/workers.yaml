@@ -2,6 +2,7 @@
 resource_policy: resources.yaml
 environment_policy: environments.yaml
 recovery_policy: recovery.yaml
+storage_policy: storage.yaml
 workers:
   - id: worker-a
     os: linux
