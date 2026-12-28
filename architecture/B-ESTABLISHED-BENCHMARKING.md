@@ -75,6 +75,16 @@ Record a reason for each intentional deviation. A change to published conditions
 
 The execution plan references this definition and selects work for a run. Keep endpoint assignments, scheduling and repetition selection separate from the reusable definition. Preserve any repetition or sampling rules mandated by the protocol.
 
+### Generation limits and reasoning effort
+
+For established benchmarks impose token limits only when the published protocol specifies them. Preserve the source, revision, unit and scope of each limit, including whether it applies per request, task or episode. Track remaining cumulative budgets across calls. Preserve published time, task and tool budgets independently.
+
+At each turn, account for the complete formatted request, including templates, tool definitions and history. Allow generation up to the remaining supported context at the selected concurrency, subject to a genuine endpoint output ceiling and any applicable published budget. Never derive a fixed output allowance from reasoning effort, historical metadata, library defaults or example scripts. Check for implicit truncation by the harness. Flag an unverifiable or incompatible configuration before scoring.
+
+Send reasoning effort explicitly wherever supported. Record the requested and effective effort, formatted input length, supported context, endpoint ceiling, applicable published limits, actual request parameters and termination reason. Distinguish endpoint exhaustion from a published limit. Compare historical runs with different limits as separate protocols. Deliberately sized performance probes belong to A.
+
+Test the [uncapped benchmark example](../examples/text-benchmark.yaml) at two prompt lengths and effort settings. Changing effort alone must never introduce a token cap. Also test a cumulative published budget spanning multiple calls.
+
 ## 3. Execution planning
 
 ### 3.1 Plan contents

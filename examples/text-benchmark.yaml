@@ -3,3 +3,8 @@ provider: example-provider
 benchmark: example-text
 revision: demo-1
 protocol: https://benchmarks.example.invalid/text/demo-1/protocol
+# Synthetic protocol without a published generation cap.
+generation:
+  reasoning_effort: medium
+  published_token_limits: []
+  output_budget: remaining_context_with_endpoint_ceiling
