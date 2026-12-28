@@ -2,7 +2,32 @@
 
 LLM Analysis is designed to compare language model deployments across machines, engine versions, quantizations and hosted APIs. A saved measurement should let you reassess a result even after the original endpoint goes offline.
 
-**Project status** · This first version contains the design and implementation requirements. The command examples illustrate the planned interface.
+**Version 0.1.0** implements the shared Python core, configuration schemas, scheduler and filesystem archives. The bundled CLI executor runs synthetic jobs offline. Actual model measurements, Harbor and EvalScope execution, remote worker transport, comparison and visualization are separate implementation steps.
+
+## Run the offline example
+
+Use Python 3.11 or newer on Linux or macOS with a local filesystem. From the repository root, install once with `uv sync --locked` or `python -m pip install .` in a virtual environment.
+
+In a shell with the environment activated (`source .venv/bin/activate` for uv), run these commands to validate and preview. Preview creates no scheduler state.
+
+```sh
+export LLM_ANALYSIS_CONFIG="$PWD/examples/installation.yaml"
+export LLM_ANALYSIS_ROOT="$PWD/local/demo"
+llm-analysis validate installation "$LLM_ANALYSIS_CONFIG"
+llm-analysis submit examples/plan.yaml --endpoint demo-hosted
+llm-analysis serve
+```
+
+Leave the scheduler in the foreground. In a second shell at the repository root with the same environment activated, use the same storage root.
+
+```sh
+export LLM_ANALYSIS_ROOT="$PWD/local/demo"
+llm-analysis submit examples/plan.yaml --endpoint demo-hosted --apply --wait
+llm-analysis submit examples/plan.yaml --endpoint demo-hosted --apply --wait
+llm-analysis shutdown
+```
+
+The first run on a new root completes 12 jobs in 16 attempts, including four simulated interruptions. The second reuses all 12 results. Add `--rerun` to request fresh work. The sample never contacts the placeholder URLs, reads API keys or starts containers. The [core guide](docs/core.md) covers schemas, Python integration, operator controls, recovery and offline verification.
 
 ## Two ways to evaluate a deployment
 
@@ -11,7 +36,7 @@ LLM Analysis is designed to compare language model deployments across machines, 
 | How much context can the system handle at a given concurrency? Did performance, probabilities or answers change? | [A · Base capabilities and characterization](architecture/LLM-ANALYSIS.md) |
 | How does the model perform on established tasks under published conditions? | [B · Established benchmarking](architecture/B-ESTABLISHED-BENCHMARKING.md) |
 
-Both subsystems share measurement records and offline comparison. Comparisons use only compatible points actually measured on both sides. Reports explain what was excluded and why.
+Both subsystems share measurement records. The planned offline comparator uses compatible points actually measured on both sides and reports exclusions.
 
 ## Local configuration
 
@@ -19,7 +44,7 @@ The machine or VM is the trust boundary. Keep private profiles in the Git-ignore
 
 ## Example configurations
 
-These synthetic YAML files illustrate the proposed configuration format. The domains are placeholders and the benchmarks are fictional. No live service or local installation is required to read the examples.
+These synthetic YAML files illustrate the configuration format. The domains are placeholders and the benchmarks are fictional. No live service or local installation is required to read the examples.
 
 - **A** · The [hosted endpoint profile](examples/hosted.yaml) declares 65,536 tokens for one request and 16,384 per request at six concurrent requests. A CPU-only client can probe these boundaries.
 - **B** · Start with [one task](examples/single-task.yaml) or a [mixed plan](examples/plan.yaml) that repeats a whole benchmark twice and two selected tasks four times each. The scheduler uses a separate [worker inventory](examples/workers.yaml). Only worker-b meets the [native verifier requirements](examples/benchmark.yaml). Either worker can run the [text tasks](examples/text-benchmark.yaml).
@@ -53,12 +78,12 @@ llm-analysis resume PLAN_ID
 
 B trusts the declared endpoint profile without running A. Moving a service to a new hostname or port preserves [measurement identity](architecture/LLM-ANALYSIS.md#measurement-identity-and-reuse). The [example cases](examples/identity.yaml) show how an engine upgrade prevents reuse while both versions remain searchable together.
 
-## Evaluating archived measurements
+## Planned evaluation of archived measurements
 
 [Benchmark-specific analysis](architecture/B-ESTABLISHED-BENCHMARKING.md#10-benchmark-specific-analysis) preserves official scoring rules. The [report settings](examples/benchmark-analysis.yaml) and [sample results](examples/benchmark-results.json) show how counted failures and excluded errors affect a fallback score.
 
-Apply a [versioned policy](architecture/LLM-ANALYSIS.md#evaluation-policies) to a saved comparison. The [four sample policies](examples/policies) cover implementation updates, quantization, performance optimization and comparisons with alternative models or hosted APIs.
+The design applies a [versioned policy](architecture/LLM-ANALYSIS.md#evaluation-policies) to a saved comparison. The [four sample policies](examples/policies) cover implementation updates, quantization, performance optimization and comparisons with alternative models or hosted APIs.
 
-Scripts can use the [exit codes and JSON contract](architecture/LLM-ANALYSIS.md#machine-readable-evaluation-results). Only exit code zero means acceptance. The [example result](examples/evaluation.json) shows a warning for changed token choices alongside improved retrieval accuracy.
+The proposed [exit codes and JSON contract](architecture/LLM-ANALYSIS.md#machine-readable-evaluation-results) reserve exit code zero for acceptance. The [example result](examples/evaluation.json) shows a warning for changed token choices alongside improved retrieval accuracy.
 
-See [Acknowledgements](ACKNOWLEDGMENTS.md) for the external projects behind the proposed integrations.
+See [Acknowledgements](ACKNOWLEDGMENTS.md) for source attribution and dependencies.

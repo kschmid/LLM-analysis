@@ -1,0 +1,469 @@
+"""Single-writer scheduler. All mutation happens on the coordinator's event loop."""
+
+import contextlib
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Literal
+
+from .admission import Preview, candidates, placements, preview
+from .artifacts import DatasetCache
+from .config import Plan
+from .execution import Outcome, Recover, Usage, Work
+from .files import Conflict, IntegrityError, Invalid, digest, mkdir, now
+from .installation import Workspace
+from .planning import Job, Resolved, new_id, resolve, validate_resume
+from .protocols import Result
+from .resources import Reservation, Sample, learn, zero
+from .state import (
+    FINISHED,
+    Active,
+    Completed,
+    LivePlan,
+    Progress,
+    Receipt,
+    Snapshot,
+    StateStore,
+)
+from .storage import Archive, bind_storage, storage_at
+
+Stopped = Callable[[Active], bool]
+
+
+def _unknown(_: Active) -> bool:
+    # Losing a scheduler process is not proof of remote worker termination.
+    return False
+
+
+class Scheduler:
+    """One owner, serialized transitions. Every issued Work already has a durable claim."""
+
+    def __init__(
+        self,
+        workspace: Workspace,
+        root: Path,
+        usage: Usage,
+        *,
+        confirmed_stopped: Stopped = _unknown,
+        executor: str = "external",
+        recover: Recover | None = None,
+    ):
+        self.workspace = workspace
+        self.root = root
+        self.store = StateStore(root / workspace.storage.scheduler_state)
+        self.archive = Archive(root, workspace.storage)
+        self.datasets = DatasetCache(root / workspace.storage.datasets.store)
+        self.usage = usage
+        self.confirmed_stopped = confirmed_stopped
+        self.executor = executor
+        self.recover = recover
+        self.snapshot = Snapshot()
+        self.specs: dict[str, Resolved] = {}
+        self.jobs: dict[str, Job] = {}
+        self.cursor: str | None = None
+        self.draining = False
+        self.poisoned = False
+
+    @contextlib.contextmanager
+    def ownership(self) -> Iterator["Scheduler"]:
+        bind_storage(self.root, self.workspace.storage)
+        with self.store.ownership():
+            self.snapshot = self.store.read()
+            if any(p.executor != self.executor for p in self.plans.values()):
+                raise Conflict("Unfinished work belongs to another executor")
+            self.poisoned = False
+            self.draining = False
+            self.specs.clear()
+            self.jobs.clear()
+            if not self.store.current.exists():
+                self._save()
+            self._recover()
+            yield self
+
+    def _check(self) -> None:
+        if not self.store.owned or self.poisoned:
+            raise Conflict("Scheduler needs exclusive ownership and recovery")
+
+    def _save(self) -> None:
+        self._check()
+        try:
+            self.store.save(self.snapshot)
+        except Exception:
+            self.poisoned = True
+            raise
+
+    def _attach(self, spec: Resolved) -> None:
+        self.specs[spec.id] = spec
+        self.jobs.update({job.id: job for job in spec.jobs})
+
+    @property
+    def plans(self) -> dict[str, LivePlan]:
+        return self.snapshot.plans
+
+    @property
+    def running(self) -> list[Active]:
+        return [
+            p.active
+            for plan in self.plans.values()
+            for p in plan.jobs.values()
+            if p.active is not None
+        ]
+
+    def _recover(self) -> None:
+        for live in list(self.plans.values()):
+            self._attach(self.store.load_plan(live))
+            if live.state not in FINISHED:
+                self.archive.validate_sources(self.specs[live.id], live)
+            if live.state in FINISHED:
+                self._archive(live)
+                continue
+            for progress in live.jobs.values():
+                active = progress.active
+                if active is None:
+                    continue
+                path = self.store.receipt_path(live.id, active.claim.job, active.id)
+                if path.exists():
+                    receipt = self.store.load_receipt(live.id, active.claim.job, active.id)
+                    if receipt.active.claim != active.claim:
+                        raise IntegrityError("Recovered receipt conflicts with reservation")
+                    self._consume(progress, receipt)
+                elif self.confirmed_stopped(active):
+                    native = self.store.native(active)
+                    job = self.jobs[active.claim.job]
+                    if not native.is_dir() or native.is_symlink():
+                        raise IntegrityError("Lost in-flight attempt evidence directory")
+                    recovered = self.recover(active, job, native) if self.recover else None
+                    if recovered is None:
+                        recovered = Outcome(
+                            Result(
+                                grade_validity="ungraded",
+                                category="infrastructure_failure",
+                                reason="scheduler_interrupted",
+                                retryable=True,
+                            )
+                        )
+                    self._consume(
+                        progress,
+                        self.store.record(active, recovered.result, recovered.observations),
+                    )
+                else:
+                    progress.blocked = "uncertain_ownership"
+            self._validate_recovery(live)
+            self._settle(live)
+        self.archive.reconcile_staging(self.store, set(self.plans))
+        self.archive.rebuild()
+
+    def _validate_recovery(self, live: LivePlan) -> None:
+        if any(p.blocked == "uncertain_ownership" for p in live.jobs.values()):
+            live.blocked = "uncertain_ownership"
+            return
+        live.blocked = None
+        try:
+            validate_resume(self.workspace, self.specs[live.id])
+        except Invalid:
+            live.blocked = "configuration_changed"
+
+    def prepare(
+        self, plan: Plan, endpoint: str, *, rerun: bool = False, effort: str | None = None
+    ) -> Preview:
+        layout = storage_at(self.root)
+        if layout is not None and layout != self.workspace.storage:
+            raise Conflict("Storage configuration differs from the initialized root")
+        current = self.snapshot if self.store.owned else self.store.read()
+        spec = resolve(self.workspace, plan, endpoint, rerun=rerun, effort=effort)
+        active = next((p.id for p in current.plans.values() if p.endpoint_id == endpoint), None)
+        index = self.archive.reuse_index() if spec.reusable else {}
+        claims = [
+            job.active.claim
+            for p in current.plans.values()
+            for job in p.jobs.values()
+            if job.active
+        ]
+        prepared = preview(
+            self.workspace,
+            spec,
+            current.history,
+            index,
+            self.datasets,
+            self.samples(),
+            claims,
+            active,
+        )
+        if self.draining:
+            prepared.problems.append("Scheduler draining")
+        return prepared
+
+    def submit(
+        self, plan: Plan, endpoint: str, *, rerun: bool = False, effort: str | None = None
+    ) -> str:
+        self._check()
+        if self.draining:
+            raise Conflict("Scheduler draining")
+        current = next((p.id for p in self.plans.values() if p.endpoint_id == endpoint), None)
+        if current:
+            raise Conflict(f"Endpoint already assigned to {current}")
+        prepared = self.prepare(plan, endpoint, rerun=rerun, effort=effort)
+        if prepared.problems:
+            raise Invalid("; ".join(prepared.problems[:5]))
+        try:
+            live = self.store.publish(prepared.spec, prepared.reuse, self.executor)
+        except OSError:
+            self.poisoned = True
+            raise
+        self.plans[live.id] = live
+        self._attach(prepared.spec)
+        self._settle(live)
+        return live.id
+
+    def samples(self) -> dict[str, Sample]:
+        samples = {}
+        for worker in self.workspace.workers.values():
+            try:
+                samples[worker.id] = self.usage(worker)
+            except (OSError, ValueError, TimeoutError):
+                samples[worker.id] = Sample(used=zero(), stale=True)
+        return samples
+
+    def issue(self) -> Work | None:
+        """Reserve and persist before handing work to the executor."""
+        self._check()
+        if self.draining:
+            return None
+        ids = sorted(self.plans, key=lambda key: self.plans[key].started_at)
+        if self.cursor in ids:
+            pos = ids.index(self.cursor) + 1
+            ids = ids[pos:] + ids[:pos]
+        claims = [a.claim for a in self.running]
+        samples = self.samples()
+        changed = False
+        for pid in ids:
+            live = self.plans[pid]
+            if live.state != "running" or live.blocked:
+                continue
+            spec = self.specs[pid]
+            for job in candidates(spec, live):
+                progress = live.jobs[job.id]
+                options, reasons = placements(
+                    self.workspace, spec, job, self.snapshot.history, claims, samples, self.datasets
+                )
+                if not options:
+                    reason = ", ".join(reasons)
+                    if progress.blocked != reason:
+                        progress.blocked = reason
+                        changed = True
+                    continue
+                self.cursor = pid
+                try:
+                    return self._reserve(spec, job, progress, options[0])
+                except OSError:
+                    self.poisoned = True
+                    raise
+        if changed:
+            self._save()
+        return None
+
+    def _reserve(self, spec: Resolved, job: Job, progress: Progress, claim: Reservation) -> Work:
+        active = Active(id=new_id("attempt"), started_at=now(), claim=claim)
+        mkdir(self.store.native(active))
+        progress.blocked = None
+        progress.state = "running"
+        progress.active = active
+        self._save()
+        return Work(
+            job.model_copy(deep=True),
+            spec.protocols[job.benchmark].model_copy(deep=True),
+            self.workspace.profile(spec.endpoint_id).model_copy(deep=True),
+            self.workspace.workers[claim.worker].model_copy(deep=True),
+            active.model_copy(deep=True),
+            len(progress.attempts) + 1,
+            self.store.native(active),
+        )
+
+    def finish(self, active: Active, outcome: Outcome) -> bool:
+        """Only accept the current attempt. Duplicate or stale reports have no effect."""
+        self._check()
+        live = self.plans.get(active.claim.plan)
+        if not live:
+            return False
+        progress = live.jobs.get(active.claim.job)
+        if not progress or not progress.active or progress.active.id != active.id:
+            return False
+        if progress.active.claim != active.claim:
+            raise IntegrityError("Result does not match the reservation")
+        if outcome.result.grade_validity == "not_applicable" and not self.specs[live.id].ordered:
+            raise Invalid("An unscored measurement cannot satisfy a benchmark job")
+        # Reject malformed worker telemetry before committing an unrecoverable receipt.
+        learn({}, self.jobs[active.claim.job], outcome.observations, valid=False)
+        try:
+            receipt = self.store.record(progress.active, outcome.result, outcome.observations)
+            self._consume(progress, receipt)
+            if live.blocked == "uncertain_ownership":
+                self._validate_recovery(live)
+            self._settle(live)
+        except Exception:
+            self.poisoned = True
+            raise
+        return True
+
+    def _consume(self, progress: Progress, receipt: Receipt) -> None:
+        active = receipt.active
+        live = self.plans[active.claim.plan]
+        spec = self.specs[live.id]
+        job = self.jobs[active.claim.job]
+        result = receipt.result
+        valid = result.complete
+        if result.grade_validity == "not_applicable" and not spec.ordered:
+            raise IntegrityError("An unscored measurement cannot satisfy a benchmark job")
+        learn(self.snapshot.history, job, receipt.observations, valid=valid)
+        progress.active = None
+        progress.blocked = None
+        can_retry = (
+            result.retryable
+            and job.retry_allowed
+            and sum(r.retry for r in progress.attempts) < spec.max_retries
+        )
+        interrupted_by_pause = active.stop == "pause" and (
+            result.category == "operator_interruption"
+            or (
+                result.category == "infrastructure_failure"
+                and result.reason == "scheduler_interrupted"
+            )
+        )
+        if valid:
+            progress.state = "completed"
+        elif live.intent == "cancel" or progress.cancel or active.stop == "cancel":
+            progress.state = "cancelled"
+        elif interrupted_by_pause or can_retry:
+            progress.state = "pending"
+        else:
+            progress.state = "incomplete"
+            progress.blocked = result.reason or result.category
+        progress.attempts.append(
+            Completed(
+                id=active.id,
+                checksum=digest(receipt.model_dump()),
+                category=result.category,
+                finished_at=receipt.finished_at,
+                retry=bool(can_retry and progress.state == "pending" and not interrupted_by_pause),
+            )
+        )
+
+    def control(
+        self, action: Literal["pause", "resume", "cancel"], target: str, *, immediate: bool = False
+    ) -> None:
+        self._check()
+        if action == "resume" and immediate:
+            raise Invalid("Resume has no immediate mode")
+        if action == "resume" and target == "all":
+            paused = [p for p in self.plans.values() if p.intent == "pause"]
+            if any(p.state == "pausing" for p in paused):
+                raise Conflict("Still draining")
+            for plan in paused:
+                self._validate_recovery(plan)
+                if plan.blocked:
+                    raise Conflict(plan.blocked)
+            for plan in paused:
+                plan.intent = "run"
+                plan.state = "running"
+            self._save()
+            self.draining = False
+            return
+        if action == "pause" and target == "all":
+            self.draining = True
+            for live in self.plans.values():
+                if live.intent != "cancel":
+                    self._pause(live, immediate)
+            self._save()
+            return
+        if action == "cancel" and target in self.jobs:
+            live = next(p for p in self.plans.values() if target in p.jobs)
+            self._cancel(live.jobs[target], immediate)
+        else:
+            if target not in self.plans:
+                raise Conflict("Expected an active plan or cancellable job")
+            live = self.plans[target]
+            if action == "cancel":
+                live.intent = "cancel"
+                for progress in live.jobs.values():
+                    self._cancel(progress, immediate)
+            elif live.intent == "cancel":
+                raise Conflict("Cancellation is terminal")
+            elif action == "pause":
+                self._pause(live, immediate)
+            elif action == "resume":
+                if live.state == "pausing":
+                    raise Conflict("Still draining")
+                self._validate_recovery(live)
+                if live.blocked:
+                    raise Conflict(live.blocked)
+                live.intent = "run"
+                self.draining = False
+            else:
+                raise Invalid("Unknown control")
+        self._settle(live)
+
+    @staticmethod
+    def _pause(live: LivePlan, immediate: bool) -> None:
+        live.intent = "pause"
+        live.state = "paused"
+        for p in live.jobs.values():
+            if p.state == "pending":
+                # Dispatch is suspended. Transient placement blockers belong to
+                # the previous scheduling pass and are recomputed on resume.
+                p.blocked = None
+            if p.active:
+                live.state = "pausing"
+                if immediate and p.active.stop is None:
+                    p.active.stop = "pause"
+
+    @staticmethod
+    def _cancel(p: Progress, immediate: bool) -> None:
+        if p.state in FINISHED:
+            return
+        p.cancel = True
+        if p.active:
+            if immediate:
+                p.active.stop = "cancel"
+        else:
+            p.state = "cancelled"
+            p.blocked = None
+
+    def _settle(self, live: LivePlan) -> None:
+        running = any(p.active for p in live.jobs.values())
+        states = {p.state for p in live.jobs.values()}
+        if states <= FINISHED:
+            if live.intent == "cancel" or "cancelled" in states:
+                live.state = "cancelled"
+            elif "incomplete" in states:
+                live.state = "incomplete"
+            else:
+                live.state = "completed"
+            live.finished_at = now()
+        elif live.intent == "pause":
+            live.state = "pausing" if running else "paused"
+        elif live.intent == "cancel":
+            live.state = "cancelling"
+        else:
+            live.state = "running"
+        self._save()
+        if live.state in FINISHED:
+            self._archive(live)
+
+    def _archive(self, live: LivePlan) -> None:
+        spec = self.specs[live.id]
+        try:
+            self.archive.publish(self.store, spec, live)
+            self.archive.rebuild()
+            del self.plans[live.id]
+            self._save()
+        except Exception:
+            self.poisoned = True
+            raise
+        del self.specs[live.id]
+        for job in spec.jobs:
+            del self.jobs[job.id]
+        # Only this plan's verified, redundant staging copy is disposable.
+        try:
+            self.archive.clear_staging(self.store, live.id)
+        except Exception:
+            self.poisoned = True
+            raise

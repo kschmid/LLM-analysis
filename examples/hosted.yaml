@@ -4,6 +4,11 @@ endpoint:
   base_url: https://inference.example.invalid/v1
   model: example-text
   credential_env: EXAMPLE_API_KEY
+deployment:
+  model_revision: demo-1
+  engine: example-engine
+  engine_version: "1.3"
+  quantization: example-fp16
 operating_points:
   - {parallelism: 1, context: 65536}
   - {parallelism: 6, context: 16384}

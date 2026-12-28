@@ -44,3 +44,19 @@ endpoints/
 !/examples/storage.yaml
 !/examples/text-benchmark.yaml
 !/examples/workers.yaml
+
+# Python build, checks and local installations
+.venv*/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+htmlcov/
+build/
+dist/
+!/examples/installation.yaml
+!/examples/fixtures.yaml
+!/examples/measurements.yaml

@@ -1,0 +1,263 @@
+"""llm-analysis command line. Submission is read-only unless --apply is given."""
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .config import Plan, Schema, Storage
+from .execution import simulated_usage
+from .files import Conflict, CoreError, Invalid, load_config
+from .generation import RequestWindow
+from .installation import SCHEMAS, load_workspace
+from .planning import Job, Resolved
+from .protocols import Artifacts, Result
+from .resources import Observation
+from .scheduler import Scheduler
+from .service import LocalService, Request, address, request
+from .state import FINISHED, LivePlan, Receipt, Snapshot
+from .status import archived_status
+from .storage import Archive, Manifest, storage_at, verify
+
+CONTRACTS: dict[str, type[Schema]] = {
+    **SCHEMAS,
+    "result": Result,
+    "job": Job,
+    "resolved-plan": Resolved,
+    "manifest": Manifest,
+    "observation": Observation,
+    "artifacts": Artifacts,
+    "receipt": Receipt,
+    "snapshot": Snapshot,
+    "plan-status": LivePlan,
+    "request-window": RequestWindow,
+}
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="llm-analysis", description=__doc__)
+    p.add_argument("--version", action="version", version=__version__)
+    p.add_argument(
+        "--root",
+        type=Path,
+        default=Path(os.environ.get("LLM_ANALYSIS_ROOT", "local")),
+        help="storage root and scheduler identity (default: local)",
+    )
+    p.add_argument(
+        "--config",
+        type=Path,
+        default=os.environ.get("LLM_ANALYSIS_CONFIG"),
+        help="installation YAML (default: ROOT/installation.yaml)",
+    )
+    commands = p.add_subparsers(dest="action", required=True)
+    s = commands.add_parser("schema", help="print a JSON Schema")
+    s.add_argument("kind", choices=CONTRACTS)
+    v = commands.add_parser("validate", help="validate a configuration without executing it")
+    v.add_argument("kind", choices=CONTRACTS)
+    v.add_argument("path", type=Path)
+    commands.add_parser("serve", help="run the foreground scheduler for offline fixtures")
+    commands.add_parser("shutdown", help="drain running attempts and stop the scheduler")
+    sub = commands.add_parser("submit", help="preview a plan, or submit with --apply")
+    sub.add_argument("plan", type=Path)
+    sub.add_argument("--endpoint", required=True)
+    sub.add_argument("--apply", action="store_true")
+    sub.add_argument("--rerun", action="store_true")
+    sub.add_argument("--effort")
+    sub.add_argument("--wait", action="store_true")
+    sub.add_argument("--json", action="store_true")
+    status = commands.add_parser("status", help="list active plans or inspect a plan or job")
+    status.add_argument("target", nargs="?")
+    status.add_argument("--watch", action="store_true")
+    status.add_argument("--json", action="store_true")
+    for action in ("pause", "resume", "cancel"):
+        ctl = commands.add_parser(action)
+        if action in ("pause", "resume"):
+            ctl.add_argument("target", nargs="?")
+            ctl.add_argument("--all", action="store_true")
+        else:
+            ctl.add_argument("target")
+        if action != "resume":
+            ctl.add_argument("--immediate", action="store_true")
+        ctl.add_argument("--wait", action="store_true")
+    verify_cmd = commands.add_parser("verify", help="check the integrity of a portable archive")
+    verify_cmd.add_argument("directory", type=Path)
+    commands.add_parser("catalog", help="rebuild the global results CSV from verified archives")
+    return p
+
+
+def _json(data: dict[str, Any]) -> None:
+    print(json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True), flush=True)
+
+
+def _show_status(data: dict[str, Any]) -> None:
+    if "plans" in data:
+        if not data["plans"]:
+            print("No active plans")
+        for plan in data["plans"]:
+            _show_status(plan)
+    elif "jobs" in data:
+        counts = data["jobs"]
+        print(
+            f"{data['plan_id']}  {data['endpoint_id']}  {data['state']}  "
+            f"{counts['completed']}/{counts['total']} completed  {counts['running']} running  "
+            f"{counts['blocked']} blocked  {data['reused']} reused"
+        )
+        if data["blocker"]:
+            print("  Blocked:", data["blocker"])
+        for job in data.get("items", data.get("active_jobs", [])):
+            _show_status(job)
+    else:
+        print(
+            f"  {data['job_id']}  {data['benchmark']}/{data['task']}  "
+            f"repetition {data['repetition']}  {data['state']}  "
+            f"{data.get('blocker') or data.get('worker') or ''}"
+        )
+    for worker in data.get("workers", []):
+        print(
+            f"  {worker['id']}  available CPU {worker['cpu_vcpu']['available']}  "
+            f"RAM {worker['memory_mib']['available']} MiB  disk {worker['disk_mib']['available']} MiB"
+        )
+    sys.stdout.flush()
+
+
+async def _wait(root: Path, target: str, action: str) -> dict:
+    while True:
+        info = await request(
+            root, Request(action="status", target=None if target == "all" else target)
+        )
+        if action == "pause" and target == "all":
+            if any(p["blocker"] == "uncertain_ownership" for p in info["plans"]):
+                raise Conflict("Cannot confirm that all workers have stopped")
+            if all(p["state"] == "paused" for p in info["plans"]) and info["draining"]:
+                return {"state": "paused"}
+        elif info["state"] in FINISHED or (action == "pause" and info["state"] == "paused"):
+            return info
+        await asyncio.sleep(0.2)
+
+
+async def _submit(args: argparse.Namespace, config: Path) -> int:
+    if args.wait and not args.apply:
+        raise Invalid("--wait requires --apply")
+    plan = load_config(args.plan, Plan)
+    if not args.apply and not address(args.root).exists():
+        engine = Scheduler(load_workspace(config), args.root, simulated_usage)
+        info = engine.prepare(plan, args.endpoint, rerun=args.rerun, effort=args.effort).summary()
+    else:
+        info = await request(
+            args.root,
+            Request(
+                action="submit" if args.apply else "preview",
+                endpoint=args.endpoint,
+                plan=plan,
+                rerun=args.rerun,
+                effort=args.effort,
+            ),
+        )
+    if args.apply:
+        if not args.json:
+            print(info["plan_id"], flush=True)
+        if args.wait:
+            info = await _wait(args.root, info["plan_id"], "submit")
+        if args.json:
+            _json(info)
+        elif args.wait:
+            _show_status(info)
+        return 0 if not args.wait or info["state"] == "completed" else 1
+    if args.json:
+        _json(info)
+    else:
+        print(f"Preview  {info['total']} jobs  {info['reusable']} reusable")
+        for job in info["jobs"]:
+            print(
+                job["action"],
+                job["benchmark"],
+                job["task"],
+                f"#{job['repetition']}",
+                job.get("eligible_workers", job["source_run_id"]),
+                job.get("incremental", ""),
+            )
+            if job.get("temporary_blockers"):
+                print("  Waiting for", ", ".join(job["temporary_blockers"]))
+        for blocker in info["blockers"]:
+            print("Blocked:", blocker, file=sys.stderr)
+    return 1 if info["blockers"] else 0
+
+
+async def run(args: argparse.Namespace) -> int:
+    config = args.config or (args.root / "installation.yaml")
+    action = args.action
+    if action == "schema":
+        _json(CONTRACTS[args.kind].model_json_schema())
+    elif action == "validate":
+        if args.kind == "installation":
+            load_workspace(args.path)
+        else:
+            load_config(args.path, CONTRACTS[args.kind])
+        print(f"Valid {args.kind}")
+    elif action == "verify":
+        manifest = verify(args.directory)
+        print(f"Verified {manifest.run_id}  {len(manifest.files)} files")
+    elif action == "catalog":
+        storage = storage_at(args.root)
+        if storage is None:
+            storage = (
+                load_workspace(config).storage if config.exists() or args.config else Storage()
+            )
+        archive = Archive(args.root, storage)
+        print(f"{archive.rebuild()} rows in {archive.catalog}")
+    elif action == "serve":
+        service = LocalService(load_workspace(config), args.root)
+        await service.serve(signals=True)
+    elif action == "shutdown":
+        await request(args.root, Request(action="shutdown"))
+    elif action == "submit":
+        return await _submit(args, config)
+    elif action == "status":
+        while True:
+            if args.target and not address(args.root).exists():
+                store = storage_at(args.root) or Storage()
+                data = archived_status(Archive(args.root, store), args.target)
+            else:
+                data = await request(args.root, Request(action="status", target=args.target))
+            if args.json:
+                _json(data)
+            else:
+                _show_status(data)
+            if not args.watch or data.get("state") in FINISHED:
+                break
+            await asyncio.sleep(1)
+    else:
+        if action in ("pause", "resume"):
+            if bool(args.target) == args.all:
+                raise Invalid("Choose a plan ID or --all")
+            if args.all:
+                args.target = "all"
+            if action == "resume" and args.target == "all" and args.wait:
+                raise Invalid("Use resume PLAN_ID --wait to wait for one plan")
+        response = await request(
+            args.root,
+            Request(action=action, target=args.target, immediate=getattr(args, "immediate", False)),
+        )
+        if args.wait:
+            response = await _wait(args.root, args.target, action)
+        _json(response)
+        if args.wait and action == "resume" and response["state"] != "completed":
+            return 1
+    return 0
+
+
+def main() -> int:
+    args = parser().parse_args()
+    try:
+        return asyncio.run(run(args))
+    except (CoreError, ValueError, OSError) as exc:
+        msg = str(exc) if isinstance(exc, (CoreError, OSError)) else "Invalid command parameters"
+        error = {"error": msg, "kind": type(exc).__name__}
+        print(json.dumps(error) if getattr(args, "json", False) else msg, file=sys.stderr)
+        return 3 if isinstance(exc, Conflict) else 2
+    except KeyboardInterrupt:
+        return 130

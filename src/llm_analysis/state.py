@@ -1,0 +1,245 @@
+"""Crash boundaries for a single scheduling writer and its durable records."""
+
+import contextlib
+import os
+import stat
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Literal, TypeVar
+
+from pydantic import Field, ValidationError
+
+from .config import Count, Name, Schema, Text, Versioned
+from .files import IntegrityError, digest, file_digest, lock, now, read_json, sync_tree, write_json
+from .planning import Resolved
+from .protocols import SHA, Result
+from .provenance import Runtime, runtime
+from .resources import Calibration, Observation, Reservation
+
+Terminal = Literal["completed", "cancelled", "incomplete"]
+FINISHED = frozenset({"completed", "cancelled", "incomplete"})
+
+
+class Reuse(Schema):
+    run_id: Name
+    job_id: Name
+    attempt_id: Name
+    finished_at: Text
+    score: float | None
+    grade_validity: Literal["valid", "not_applicable"]
+    category: str | None = None
+
+
+class Active(Versioned):
+    id: Name
+    started_at: Text
+    claim: Reservation
+    runtime: Runtime = Field(default_factory=runtime)
+    stop: Literal["pause", "cancel"] | None = None
+
+
+class Receipt(Versioned):
+    """Written before changing the attempt's scheduler status."""
+
+    active: Active
+    finished_at: Text
+    result: Result
+    files: dict[str, SHA]
+    observations: list[Observation] = Field(default_factory=list)
+
+
+class Completed(Schema):
+    id: Name
+    checksum: SHA
+    category: str | None = None
+    finished_at: Text
+    retry: bool = False
+
+
+class Progress(Schema):
+    state: Literal["pending", "running", "completed", "cancelled", "incomplete"] = "pending"
+    blocked: str | None = None
+    cancel: bool = False
+    active: Active | None = None
+    attempts: list[Completed] = Field(default_factory=list)
+    reused: Reuse | None = None
+
+
+class LivePlan(Versioned):
+    id: Name
+    endpoint_id: Name
+    executor: Name
+    spec_sha256: SHA
+    started_at: Text
+    intent: Literal["run", "pause", "cancel"] = "run"
+    state: Literal[
+        "running", "pausing", "paused", "cancelling", "cancelled", "incomplete", "completed"
+    ] = "running"
+    jobs: dict[Name, Progress]
+    finished_at: str | None = None
+    blocked: str | None = None
+
+
+class Snapshot(Versioned):
+    plans: dict[Name, LivePlan] = Field(default_factory=dict)
+    history: Calibration = Field(default_factory=dict)
+    generation: Count = 0
+
+
+T = TypeVar("T", bound=Schema)
+
+
+def checked(path: Path, model: type[T], checksum: str | None = None) -> T:
+    data = read_json(path)
+    try:
+        if checksum is not None and digest(data) != checksum:
+            raise IntegrityError(f"Checksum mismatch: {path}")
+        return model.model_validate(data)
+    except (ValidationError, ValueError, UnicodeError):
+        raise IntegrityError(f"Invalid record: {path}") from None
+
+
+def evidence_files(directory: Path) -> dict[str, str]:
+    result = {}
+    if directory.is_symlink() or not directory.is_dir():
+        raise IntegrityError(f"Invalid evidence directory: {directory}")
+    # Recursive globbing may silently skip unreadable subdirectories.
+    pending = [directory]
+    while pending:
+        parent = pending.pop()
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                mode = entry.stat(follow_symlinks=False).st_mode
+                if stat.S_ISDIR(mode):
+                    pending.append(path)
+                elif stat.S_ISREG(mode):
+                    result[path.relative_to(directory).as_posix()] = file_digest(path)
+                else:
+                    raise IntegrityError(f"Unsafe evidence path: {path}")
+    return result
+
+
+class StateStore:
+    """The snapshot is the commit point. Records outside it may be staged work."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.current = path / "current.json"
+        self.plans = path / "plans"
+        self.owned = False
+
+    @contextlib.contextmanager
+    def ownership(self) -> Iterator[None]:
+        with lock(self.path / "scheduler.lock"):
+            self.owned = True
+            try:
+                yield
+            finally:
+                self.owned = False
+
+    def _require_owner(self) -> None:
+        if not self.owned:
+            raise RuntimeError("scheduler lock required")
+
+    def read(self) -> Snapshot:
+        if not self.current.exists():
+            if self.plans.exists() or (self.path / "initialized").exists():
+                raise IntegrityError("Lost scheduler snapshot, manual reconciliation required")
+            return Snapshot()
+        payload = read_json(self.current)
+        if "snapshot" not in payload or digest(payload["snapshot"]) != payload.get("sha256"):
+            raise IntegrityError("Scheduler snapshot checksum mismatch")
+        try:
+            snapshot = Snapshot.model_validate(payload["snapshot"])
+        except ValidationError:
+            raise IntegrityError("Invalid scheduler snapshot") from None
+        endpoints: set[str] = set()
+        for key, plan in snapshot.plans.items():
+            if key != plan.id or plan.endpoint_id in endpoints:
+                raise IntegrityError("Conflicting ownership in scheduler snapshot")
+            endpoints.add(plan.endpoint_id)
+        return snapshot
+
+    def save(self, snapshot: Snapshot) -> None:
+        self._require_owner()
+        snapshot.generation += 1
+        data = snapshot.model_dump()
+        write_json(self.current, {"snapshot": data, "sha256": digest(data)})
+        if not (self.path / "initialized").exists():
+            write_json(self.path / "initialized", {"schema_version": 1}, replace=False)
+
+    def publish(self, spec: Resolved, reuse: dict[str, Reuse], executor: str) -> LivePlan:
+        self._require_owner()
+        folder = self.plans / spec.id
+        data = spec.model_dump()
+        write_json(folder / "plan.json", data, replace=False)
+        jobs = {}
+        for job in spec.jobs:
+            write_json(folder / "jobs" / job.id / "job.json", job.model_dump(), replace=False)
+            source = reuse.get(job.id)
+            jobs[job.id] = (
+                Progress(state="completed", reused=source) if source is not None else Progress()
+            )
+        return LivePlan(
+            id=spec.id,
+            endpoint_id=spec.endpoint_id,
+            executor=executor,
+            spec_sha256=digest(data),
+            jobs=jobs,
+            started_at=now(),
+        )
+
+    def load_plan(self, live: LivePlan) -> Resolved:
+        folder = self.plans / live.id
+        spec = checked(folder / "plan.json", Resolved, live.spec_sha256)
+        if (
+            spec.id != live.id
+            or spec.endpoint_id != live.endpoint_id
+            or set(live.jobs) != {job.id for job in spec.jobs}
+        ):
+            raise IntegrityError("Plan and job snapshot disagree")
+        for job in spec.jobs:
+            if read_json(folder / "jobs" / job.id / "job.json") != job.model_dump():
+                raise IntegrityError("Immutable job record differs from plan")
+            progress = live.jobs[job.id]
+            if (progress.state == "running") != (progress.active is not None):
+                raise IntegrityError("Running job has inconsistent claim")
+            if progress.active:
+                claim = progress.active.claim
+                if claim.job != job.id or claim.plan != spec.id:
+                    raise IntegrityError("Job reservation belongs to a different attempt")
+            for ref in progress.attempts:
+                self.load_receipt(live.id, job.id, ref.id, ref.checksum)
+        return spec
+
+    def native(self, active: Active) -> Path:
+        return self.plans / active.claim.plan / "native" / active.claim.job / active.id
+
+    def receipt_path(self, plan: str, job: str, attempt: str) -> Path:
+        return self.plans / plan / "jobs" / job / "attempts" / f"{attempt}.json"
+
+    def record(self, active: Active, result: Result, observations: list[Observation]) -> Receipt:
+        self._require_owner()
+        files = evidence_files(self.native(active))
+        sync_tree(self.native(active))
+        receipt = Receipt(
+            active=active, result=result, observations=observations, finished_at=now(), files=files
+        )
+        write_json(
+            self.receipt_path(active.claim.plan, active.claim.job, active.id),
+            receipt.model_dump(),
+            replace=False,
+        )
+        return receipt
+
+    def load_receipt(
+        self, plan: str, job: str, attempt: str, checksum: str | None = None
+    ) -> Receipt:
+        receipt = checked(self.receipt_path(plan, job, attempt), Receipt, checksum)
+        a = receipt.active
+        if (a.claim.plan, a.claim.job, a.id) != (plan, job, attempt):
+            raise IntegrityError("Attempt receipt ID mismatch")
+        if evidence_files(self.native(a)) != receipt.files:
+            raise IntegrityError("Native evidence checksum mismatch")
+        return receipt

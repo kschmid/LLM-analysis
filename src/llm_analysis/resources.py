@@ -1,0 +1,317 @@
+"""Admission and calibration. This module does not perform I/O or choose a worker."""
+
+import math
+from collections.abc import Iterable
+from decimal import ROUND_CEILING, Decimal
+from typing import Literal
+
+from pydantic import Field
+
+from .config import (
+    Amount,
+    Component,
+    Count,
+    Limits,
+    Name,
+    Quantity,
+    Resources,
+    Schema,
+    Worker,
+)
+from .files import Invalid, digest, now
+from .planning import Job
+
+Metric = Literal["cpu_vcpu", "memory_mib", "disk_mib"]
+METRICS: tuple[Metric, ...] = ("cpu_vcpu", "memory_mib", "disk_mib")
+
+
+def zero() -> Amount:
+    return Amount(cpu_vcpu=0, memory_mib=0, disk_mib=0)
+
+
+def total(amounts: Iterable[Amount]) -> Amount:
+    entries = list(amounts)
+    return Amount(
+        cpu_vcpu=round(math.fsum(a.cpu_vcpu for a in entries), 9),
+        memory_mib=sum(a.memory_mib for a in entries),
+        disk_mib=sum(a.disk_mib for a in entries),
+    )
+
+
+def maximum(amounts: list[Amount]) -> Amount:
+    return Amount(**{key: max(getattr(a, key) for a in amounts) for key in METRICS})
+
+
+class Sample(Schema):
+    """Usage includes managed allocations. A worker can report its managed subset."""
+
+    used: Amount
+    managed: Amount = Field(default_factory=zero)
+    stale: bool = False
+    pressure: bool = False
+    images: dict[str, list[str]] = Field(default_factory=dict)  # platform -> immutable references
+
+
+class Observation(Schema):
+    """Worker-reported peak for one phase/component with explicit calibration eligibility."""
+
+    phase: Name
+    component: Name
+    peak: Limits = Field(default_factory=Limits)
+    reliable: bool = False
+    impaired: list[Metric] = Field(default_factory=list)
+    interval_seconds: Quantity | None = None
+    sampled_at: str = Field(default_factory=now)
+    swap_mib: Count | None = None
+    resident_mib: Count | None = None
+    oom_events: Count | None = None
+    cpu_throttled_seconds: Quantity | None = None
+    io_pressure: bool | None = None
+
+    def affected(self) -> set[Metric]:
+        affected = set(self.impaired)
+        if self.swap_mib or self.oom_events:
+            affected.add("memory_mib")
+        if self.cpu_throttled_seconds:
+            affected.add("cpu_vcpu")
+        if self.io_pressure:
+            affected.add("disk_mib")
+        return affected
+
+
+class History(Schema):
+    count: Count = 0
+    peak: Quantity = 0
+
+
+Calibration = dict[str, History]
+
+
+def _key(job: Job, phase: str, component: str, metric: str) -> str:
+    return digest([job.calibration_key, phase, component, metric])
+
+
+def learn(history: Calibration, job: Job, observations: list[Observation], *, valid: bool) -> None:
+    """Apply at most one observation per attempt, phase, component and metric."""
+    peaks: dict[str, float] = {}
+    impaired: set[str] = set()
+    for obs in observations:
+        if not any(c.id == obs.component for c in job.requirements.phases.get(obs.phase, [])):
+            raise Invalid("Unrecognized resource observation")
+        for metric in METRICS:
+            k = _key(job, obs.phase, obs.component, metric)
+            if metric in obs.affected():
+                impaired.add(k)
+            value = getattr(obs.peak, metric)
+            if valid and obs.reliable and value is not None:
+                peaks[k] = max(peaks.get(k, 0), value)
+    for k in impaired:
+        history.pop(k, None)
+    for k, value in peaks.items():
+        if k not in impaired:
+            previous = history.get(k, History())
+            history[k] = History(count=previous.count + 1, peak=max(previous.peak, value))
+
+
+def size(policy: Resources, component: Component, metric: Metric, history: History) -> float | int:
+    limit = getattr(component.maximum, metric)
+    floor = getattr(component.minimum, metric) or 0
+    if history.count >= policy.minimum_completed_runs and not component.dedicated:
+        scaled = Decimal(str(history.peak)) * Decimal(str(policy.measurement_factor))
+        quantum = Decimal("0.001" if metric == "cpu_vcpu" else "1")
+        rounded = scaled.quantize(quantum, rounding=ROUND_CEILING)
+        amount: float | int = float(rounded) if metric == "cpu_vcpu" else int(rounded)
+        if limit is not None:
+            amount = min(amount, limit)
+    elif limit is not None:
+        amount = limit
+    elif component.kind in policy.fallbacks:
+        amount = getattr(policy.fallbacks[component.kind], metric)
+    else:
+        raise Invalid(f"No fallback for {component.kind}.{metric}")
+    return max(amount, floor)
+
+
+class Sizing(Schema):
+    phase: Name
+    component: Name
+    metric: Metric
+    source: Literal["limit", "fallback", "calibrated", "minimum"]
+    count: Count
+    peak: Quantity | None
+    reserved: Quantity
+
+
+def demand(
+    job: Job, policy: Resources, history: Calibration, *, decisions: list[Sizing] | None = None
+) -> Amount:
+    """Sum concurrent components, take component-wise maxima over sequential phases."""
+    phases = []
+    for phase, parts in job.requirements.phases.items():
+        items = []
+        for component in parts:
+            amounts: dict[str, int | float] = {}
+            for metric in METRICS:
+                stats = history.get(_key(job, phase, component.id, metric), History())
+                amount = size(policy, component, metric, stats)
+                amounts[metric] = amount
+                if decisions is not None:
+                    source: Literal["limit", "fallback", "calibrated", "minimum"]
+                    if getattr(component.minimum, metric) == amount:
+                        source = "minimum"
+                    elif getattr(component.maximum, metric) == amount:
+                        source = "limit"
+                    elif stats.count >= policy.minimum_completed_runs and not component.dedicated:
+                        source = "calibrated"
+                    else:
+                        source = "fallback"
+                    decisions.append(
+                        Sizing(
+                            phase=phase,
+                            component=component.id,
+                            metric=metric,
+                            source=source,
+                            count=stats.count,
+                            reserved=amount,
+                            peak=stats.peak if stats.count else None,
+                        )
+                    )
+            items.append(Amount.model_validate(amounts))
+        phases.append(total(items))
+    return maximum(phases)
+
+
+class Reservation(Schema):
+    worker: Name
+    plan: Name
+    entry: Count
+    job: Name
+    incremental: Amount
+    fixed: Amount
+    locks: list[str]
+    streams: int
+    context: int
+    exclusive: bool
+    sizing: list[Sizing]
+    capacity: Amount
+    headroom: Amount
+    measurement_factor: Quantity
+    minimum_completed_runs: int
+    worker_jobs_at_start: int = 0
+    endpoint_streams_at_start: int = 0
+    available_before: Amount | None = None
+
+    @property
+    def instance(self) -> tuple[str, int, str]:
+        return self.plan, self.entry, self.worker
+
+
+def reservation(
+    worker: Worker, plan_id: str, job: Job, policy: Resources, history: Calibration
+) -> Reservation:
+    if "runner_fixed" not in policy.fallbacks:
+        raise Invalid("Missing fixed runner estimate")
+    req = job.requirements
+    decisions: list[Sizing] = []
+    return Reservation(
+        worker=worker.id,
+        plan=plan_id,
+        entry=job.entry,
+        job=job.id,
+        incremental=demand(job, policy, history, decisions=decisions),
+        fixed=Amount.model_validate(policy.fallbacks["runner_fixed"].model_dump()),
+        sizing=decisions,
+        capacity=Amount.model_validate(worker.capacity.model_dump()),
+        headroom=headroom(policy, worker),
+        measurement_factor=policy.measurement_factor,
+        minimum_completed_runs=policy.minimum_completed_runs,
+        locks=req.locks,
+        streams=req.streams,
+        context=req.context,
+        exclusive=req.exclusive,
+    )
+
+
+def reserved(claims: list[Reservation]) -> Amount:
+    fixed = {c.instance: c.fixed for c in claims}
+    return total([*fixed.values(), *(c.incremental for c in claims)])
+
+
+def headroom(policy: Resources, worker: Worker) -> Amount:
+    h = policy.headroom
+    return Amount(
+        cpu_vcpu=h.cpu_vcpu,
+        memory_mib=h.memory_mib,
+        disk_mib=math.ceil(worker.capacity.disk_mib * h.disk_percent / 100),
+    )
+
+
+def remaining(worker: Worker, policy: Resources, held: Amount, sample: Sample) -> Amount:
+    """Reserve once per host. Only deduct measured usage overlapping our claims once."""
+    h = headroom(policy, worker)
+    free = {}
+    for k in METRICS:
+        managed = min(getattr(held, k), getattr(sample.used, k), getattr(sample.managed, k))
+        available = (
+            getattr(worker.capacity, k)
+            - getattr(h, k)
+            - getattr(held, k)
+            - getattr(sample.used, k)
+            + managed
+        )
+        free[k] = max(0, round(available, 9))
+    return Amount(**free)
+
+
+def incompatible(worker: Worker, job: Job) -> str | None:
+    r = job.requirements.worker
+    if r.os and r.os != worker.os:
+        return "os"
+    if r.arch and r.arch != worker.arch:
+        return "arch"
+    if not set(r.capabilities).issubset(worker.capabilities):
+        return "capabilities"
+    return None
+
+
+def worker_blocker(
+    worker: Worker,
+    policy: Resources,
+    claims: list[Reservation],
+    requested: Reservation,
+    sample: Sample,
+) -> str | None:
+    if sample.stale:
+        return "telemetry_stale"
+    if sample.pressure:
+        return "pressure"
+    if any(set(requested.locks).intersection(c.locks) for c in claims):
+        return "exclusive_resource"
+    local = [c for c in claims if c.worker == worker.id]
+    free = remaining(worker, policy, reserved(local), sample)
+    requested.worker_jobs_at_start = len(local) + 1
+    requested.endpoint_streams_at_start = requested.streams + sum(
+        c.streams for c in claims if c.plan == requested.plan
+    )
+    requested.available_before = free
+    additional = requested.incremental
+    if not any(c.instance == requested.instance for c in local):
+        additional = total([additional, requested.fixed])
+    for key in METRICS:
+        if getattr(additional, key) > getattr(free, key):
+            return key
+    return None
+
+
+def endpoint_blocker(
+    points: list[dict[str, int]], claims: list[Reservation], job: Job
+) -> str | None:
+    if claims and (job.requirements.exclusive or any(c.exclusive for c in claims)):
+        return "endpoint_exclusive"
+    if sum(c.entry == job.entry for c in claims) >= job.parallelism:
+        return "entry_parallelism"
+    streams = sum(c.streams for c in claims) + job.requirements.streams
+    context = max([job.requirements.context, *(c.context for c in claims)])
+    if not any(p["parallelism"] >= streams and p["context"] >= context for p in points):
+        return "endpoint_capacity"
+    return None

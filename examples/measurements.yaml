@@ -1,0 +1,6 @@
+# Simulate two ordered measurements. The fixture never contacts a model.
+measurements:
+  - name: example-text
+    tasks: [short-answer]
+  - name: example-text
+    tasks: [extract-date]

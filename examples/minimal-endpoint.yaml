@@ -4,5 +4,10 @@ endpoint:
   base_url: https://basic.example.invalid/v1
   model: example-text
   credential_env: EXAMPLE_BASIC_API_KEY
+deployment:
+  model_revision: demo-1
+  engine: example-engine
+  engine_version: "1.4"
+  quantization: example-fp16
 operating_points:
   - {parallelism: 1, context: 32768}

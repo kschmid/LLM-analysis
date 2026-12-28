@@ -1,0 +1,7 @@
+# A fully local simulation. No API connection, credential or Docker service is used.
+schema_version: 1
+inventory: workers.yaml
+endpoints: [hosted.yaml, minimal-endpoint.yaml]
+definitions: [text-benchmark.yaml, benchmark.yaml]
+fixtures: fixtures.yaml
+reasoning_effort: medium

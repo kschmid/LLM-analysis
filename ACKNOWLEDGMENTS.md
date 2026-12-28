@@ -1,6 +1,32 @@
-# Acknowledgements
+# Acknowledgements and source inventory
 
-These projects informed the design and earlier experiments. This documentation release includes no third-party implementations, datasets or container images.
+The core ships its own Python implementation. It vendors no framework source, patches, datasets, model weights or container images. See the [attribution requirements](architecture/LLM-ANALYSIS.md#mandatory-attribution-for-reused-code) for adding integrations.
+
+## Earlier implementation
+
+The first-party predecessor is the private `LLM-Benchmarking` repository, revision `2aff34de6953c7e2a238e71a697a156cc40390f1`, directory `benchy/phase2/`. The references below use that revision because there is no public source URL. The new implementation has no runtime dependency on that checkout. No third-party harness code or local deployment configuration came across.
+
+| Predecessor file and functions | Use in [the core](src/llm_analysis) |
+| --- | --- |
+| `runner.py` · `strict_dict`, `members`, `selection`, `parse` | `files.py` adapts duplicate-key rejection to JSON and YAML. `config.py` and `planning.py` use typed selectors and expand repetitions. |
+| `dispatch.py` · `save_json`, `endpoint_locks`, `Pool` | `files.py` adapts atomic file replacement and adds directory synchronization. `state.py`, `scheduler.py` and `admission.py` replace per-run locks and routing with a single writer, persisted reservations and one plan per endpoint. |
+| `tb_memory.py` · `Budget`, `_budget`, `reservation` | `resources.py` generalizes admission to CPU, memory, disk, phases, shared services, headroom and per-task calibration. |
+| `token_policy.py` · `published` and `tasks.py` · `check_controls`, `generation` | `config.py`, `planning.py` and `generation.py` require sourced protocol limits and account for formatted input and cumulative budgets using the declared profile. |
+| `verdict.py` · `verifier_reward` and `tasks.py` · `collect`, `rows_of`, `harbor_rows` | The grade validity and item/attempt distinctions inform `protocols.py` and `storage.py`. Framework-specific parsers and verifier replay remain outside the core. |
+
+## Imported dependencies
+
+The [package metadata](pyproject.toml) declares supported versions. The [lock file](uv.lock) pins distributions and hashes for development and reproducible installations. The following runtime packages are installed separately and used unmodified. Copyright notices and full license texts accompany each installed distribution. Each attempt records the actual direct dependency versions, the source digest, and the checksums of this inventory and the lock file.
+
+| Project | Locked release | License | Purpose |
+| --- | --- | --- | --- |
+| [Pydantic](https://github.com/pydantic/pydantic) | 2.14.4 | MIT | Input contracts, persisted records and JSON Schema |
+| [PyYAML](https://github.com/yaml/pyyaml) | 6.0.5 | MIT | Safe configuration parsing |
+| [psutil](https://github.com/giampaolo/psutil) | 7.2.2 | BSD-3-Clause | Local host resource readings |
+| [pydantic-core](https://github.com/pydantic/pydantic-core) | 2.50.5 | MIT | Validation runtime |
+| [annotated-types](https://github.com/annotated-types/annotated-types) | 0.9.0 | MIT | Validation metadata |
+| [typing-extensions](https://github.com/python/typing_extensions) | 4.16.0 | PSF-2.0 | Typing support |
+| [typing-inspection](https://github.com/pydantic/typing-inspection) | 0.4.5 | MIT | Annotation inspection |
 
 ## Base capabilities
 
@@ -9,9 +35,9 @@ These projects informed the design and earlier experiments. This documentation r
 
 ## Established benchmarking
 
+These independent projects informed earlier experiments and the planned benchmark integrations.
+
 - [EvalScope](https://github.com/modelscope/evalscope) provides benchmark adapters and evaluation protocols.
 - [Harbor](https://github.com/harbor-framework/harbor) provides task orchestration, agent execution and verification for benchmarks including [Terminal-Bench](https://github.com/harbor-framework/terminal-bench).
 - [ms-enclave](https://github.com/modelscope/ms-enclave) provides sandbox support for evaluation workloads.
 - [LOCA-bench](https://github.com/hkust-nlp/LOCA-bench) provides the long-context agent benchmark and tool environment.
-
-The [attribution requirements](architecture/LLM-ANALYSIS.md#mandatory-attribution-for-reused-code) apply to all future implementations.

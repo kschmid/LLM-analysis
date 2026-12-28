@@ -1,0 +1,30 @@
+# Deterministic scheduler exercise only. These are invented grades.
+schema_version: 1
+benchmarks:
+  example-text:
+    revision: demo-1
+    tasks:
+      - id: short-answer
+        seconds: 0.1
+        attempts:
+          - {grade_validity: ungraded, category: endpoint_unavailable, retryable: true}
+          - {grade_validity: valid, score: 1, input_tokens: 24, output_tokens: 3}
+      - id: extract-date
+        attempts:
+          - {grade_validity: valid, score: 0, category: model_failure}
+  example-native-verifier:
+    revision: demo-1
+    tasks:
+      - id: example-isolated-grading
+        requirements:
+          phases:
+            agent:
+              - {id: main, kind: sandbox, maximum: {cpu_vcpu: 2, memory_mib: 2048}}
+              - {id: helper, kind: sidecar}
+            verifier:
+              - {id: check, kind: sandbox, maximum: {cpu_vcpu: 4, memory_mib: 4096}}
+        attempts:
+          - {grade_validity: valid, score: 1}
+      - id: example-public-environment
+        attempts:
+          - {grade_validity: valid, score: 0, category: published_limit}
