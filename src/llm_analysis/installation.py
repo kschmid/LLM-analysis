@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from .base.corpus import Corpus, generate
 from .base.settings import BASE, VERSION, MeasurementProfile
@@ -39,6 +39,31 @@ class Replay(Schema):
     attempt_id: Name
 
 
+class Remote(Schema):
+    """Transport locations stay in the local installation and never enter a plan."""
+
+    host: Name
+    root: Text
+    executable: Text = "llm-analysis"
+    ssh_config: Text | None = None
+    timeout_seconds: int = Field(default=15, ge=1, le=600)
+    poll_seconds: int = Field(default=2, ge=1, le=60)
+
+    @field_validator("root")
+    @classmethod
+    def absolute_root(cls, value: str) -> str:
+        if not Path(value).is_absolute():
+            raise ValueError("Worker root must be an absolute path")
+        return value
+
+    @field_validator("root", "executable", "ssh_config")
+    @classmethod
+    def clean_path(cls, value: str | None) -> str | None:
+        if value is not None and (value.startswith("-") or any(ord(c) < 32 for c in value)):
+            raise ValueError("Invalid worker location")
+        return value
+
+
 class Installation(Versioned):
     inventory: Text
     endpoints: list[Text] = Field(min_length=1)
@@ -49,6 +74,7 @@ class Installation(Versioned):
     fixtures: Text | None = None
     suites: list[Text] = Field(default_factory=list)
     prepared: list[Binding] = Field(default_factory=list)
+    remotes: dict[Name, Remote] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -68,7 +94,8 @@ class Workspace:
     measurements: MeasurementProfile | None = None
     replay: Replay | None = None
 
-    prepared: dict[str, tuple[Locked, Path]] = field(default_factory=dict)
+    prepared: dict[str, tuple[Locked, Path | None]] = field(default_factory=dict)
+    remotes: dict[str, Remote] = field(default_factory=dict)
 
     def profile(self, name: str) -> EndpointProfile:
         if name not in self.endpoints:
@@ -109,10 +136,17 @@ def load_workspace(path: Path) -> Workspace:
     base = (root / config.inventory).parent
     workers = {w.id: w for w in inventory.workers}
     for worker in workers.values():
+        if worker.id in config.remotes and "native" in (worker.os, worker.arch):
+            raise Invalid("Declare the remote operating system and architecture explicitly")
         if worker.os == "native":
             worker.os = platform.system().lower()
         if worker.arch == "native":
             worker.arch = platform.machine().lower()
+    if config.remotes.keys() - workers.keys():
+        raise Invalid("Remote IDs must match the worker inventory")
+    for remote in config.remotes.values():
+        if remote.ssh_config:
+            remote.ssh_config = str((root / remote.ssh_config).resolve())
     profiles = {}
     for filename in config.endpoints:
         owner = root / filename
@@ -136,6 +170,8 @@ def load_workspace(path: Path) -> Workspace:
     native = {}
     for binding in config.prepared:
         saved, venv = prepared(root, binding)
+        if not venv and not config.remotes:
+            raise Invalid("A local provider requires its external application environment")
         recipe = saved.manifest.recipe
         key = recipe.definition.benchmark
         if key in definitions or key in suites or key in native:
@@ -249,6 +285,7 @@ def load_workspace(path: Path) -> Workspace:
         measurements,
         config.replay,
         native,
+        config.remotes,
     )
 
 

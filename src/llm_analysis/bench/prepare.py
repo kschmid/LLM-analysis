@@ -27,8 +27,10 @@ from .models import Binding, Locked, Manifest, Recipe
 from .snapshots import download, entries, pack, unpack
 
 
-def prepared(root: Path, binding: Binding) -> tuple[Locked, Path]:
-    return load_config(root / binding.lock, Locked), (root / binding.venv).resolve()
+def prepared(root: Path, binding: Binding) -> tuple[Locked, Path | None]:
+    return load_config(root / binding.lock, Locked), (
+        root / binding.venv
+    ).resolve() if binding.venv else None
 
 
 def suite(locked: Locked) -> Suite:

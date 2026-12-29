@@ -297,7 +297,7 @@ def finish(
                 loca.collect(native, locked.manifest.units[job.task], owner)
             if runtime and spec and spec.dataset in {"scicode_verified", loca.NAME}:
                 pair = runtime.workspace.prepared.get(job.benchmark)
-                if pair and pair[0].sha256 == locked.sha256:
+                if pair and pair[1] and pair[0].sha256 == locked.sha256:
                     try:
                         replay = loca.replay if spec.dataset == loca.NAME else enclave.replay
                         replay(

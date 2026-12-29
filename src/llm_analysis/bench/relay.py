@@ -23,7 +23,9 @@ def requires_model(manifest: Manifest) -> bool:
     return not (manifest.recipe.harbor and manifest.recipe.harbor.agent == "oracle")
 
 
-def compatible(profile: EndpointProfile, gen: Generation, manifest: Manifest) -> None:
+def compatible(
+    profile: EndpointProfile, gen: Generation, manifest: Manifest, *, local_credentials: bool = True
+) -> None:
     if not requires_model(manifest):
         return
     if manifest.recipe.evalscope and manifest.recipe.evalscope.dataset == "loca_bench_256k":
@@ -45,7 +47,8 @@ def compatible(profile: EndpointProfile, gen: Generation, manifest: Manifest) ->
         and profile.deployment.serving_settings.get("vision") is False
     ):
         raise Invalid("Vision is disabled in this deployment")
-    authorization(profile)
+    if local_credentials:
+        authorization(profile)
     options = profile.interface or Interface()
     if not options.count_route and (not profile.omitted_output or gen.published_token_limits):
         raise Invalid("Declare a formatted count route or a verified uncapped omission policy")

@@ -378,7 +378,7 @@ class Locked(Versioned):
 
 class Binding(Schema):
     lock: Text
-    venv: Text
+    venv: Text | None = None
 
 
 def checked_path(value: str) -> str:

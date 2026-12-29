@@ -158,7 +158,7 @@ def _rows(spec: Resolved, job: Job, receipt: Receipt, retry: bool) -> tuple[dict
         "job_id": job.id,
         "attempt_id": active.id,
         "worker": active.claim.worker,
-        "started_at": active.started_at,
+        "started_at": receipt.started_at,
         "finished_at": receipt.finished_at,
     }
     metrics = canonical(result.measurements) if result.measurements else b""

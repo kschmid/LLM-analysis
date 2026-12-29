@@ -33,7 +33,7 @@ def _history(job: Job, progress: Progress, folder: Path, engine: Scheduler | Non
             receipt = checked(path, Receipt, attempt.checksum)
             row.update(
                 worker=receipt.active.claim.worker,
-                started_at=receipt.active.started_at,
+                started_at=receipt.started_at,
                 stop_requested=receipt.active.stop,
                 grade_validity=receipt.result.grade_validity,
                 reason=receipt.result.reason,
@@ -147,6 +147,9 @@ def _job(
         activity = engine.activity.get(a.id) if engine else None
         if activity:
             row.update(activity.report())
+            if a.claim.remote and activity.remote is None:
+                # A coordinator has no client counters of its own for this attempt.
+                row["client"] = None
             if row.get("request_timeout_seconds") is None:
                 row["request_timeout_seconds"] = job.timeouts.get("request")
         if files["log"] and not (activity and activity.remote):
@@ -306,9 +309,24 @@ def _workers(engine: Scheduler, stamp: str) -> list[dict]:
         free = remaining(worker, engine.workspace.resources, held, sample) if sample else None
         margin = headroom(engine.workspace.resources, worker)
         stamp_sample = sample.sampled_at if sample else None
-        stale = not sample or sample.stale or not (0 <= elapsed(sample.sampled_at, stamp) < 5)
+        stale = (
+            not sample
+            or sample.stale
+            or not (
+                0
+                <= elapsed(sample.sampled_at, stamp)
+                < (
+                    max(5, engine.workspace.remotes[worker.id].poll_seconds * 3)
+                    if worker.id in engine.workspace.remotes
+                    else 5
+                )
+            )
+        )
         row: dict[str, Any] = {
             "id": worker.id,
+            "connection_error": sample.connection_error if sample else None,
+            "instance": sample.agent.instance if sample and sample.agent else None,
+            "transport": "ssh" if worker.id in engine.workspace.remotes else "local",
             "pressure": sample.pressure if sample and not stale else None,
             "sampled_at": stamp_sample,
             "stale": stale,

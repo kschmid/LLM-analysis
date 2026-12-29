@@ -60,6 +60,8 @@ class Qualification:
         for name, (locked, venv) in self.workspace.prepared.items():
             m = locked.manifest
             try:
+                if venv is None:
+                    raise Invalid("External application runs on a separate worker")
                 if not self.datasets.available(m.dataset):
                     raise Invalid("Dataset must be restored by initialization")
                 with tempfile.TemporaryDirectory(prefix="llm-verify-") as directory:

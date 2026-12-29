@@ -325,7 +325,12 @@ class Component(Schema):
         return self
 
 
-class WorkerRequirements(Schema):
+class Processor(Schema):
+    cpu_vendor: Name | None = Field(default=None, exclude_if=lambda s: s is None)
+    instructions: list[Name] = Field(default_factory=list, exclude_if=lambda s: not s)
+
+
+class WorkerRequirements(Processor):
     os: Name | None = None
     arch: Name | None = None
     capabilities: list[Name] = Field(default_factory=list)
@@ -419,7 +424,7 @@ class Plan(Versioned):
         return self.measurements or self.benchmarks or []
 
 
-class Worker(Schema):
+class Worker(Processor):
     id: Name
     os: Name
     arch: Name
@@ -530,7 +535,10 @@ class Storage(Versioned):
             self.datasets.store,
         ]:
             path = PurePosixPath(raw)
-            if path.parts and path.parts[0].startswith(".llm-analysis-"):
+            if path.parts and (
+                path.parts[0].startswith(".llm-analysis-")
+                or path.parts[0] in {".llm-worker", ".trials"}
+            ):
                 raise ValueError("reserved scheduler metadata path")
             if path.is_absolute() or ".." in path.parts or raw != str(path) or not path.parts:
                 raise ValueError("storage paths must be relative and normalized")

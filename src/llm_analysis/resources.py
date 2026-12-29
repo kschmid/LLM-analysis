@@ -20,6 +20,8 @@ from .config import (
 )
 from .files import Invalid, digest, now
 from .planning import Job, new_id
+from .protocols import SHA
+from .provenance import Runtime
 
 Metric = Literal["cpu_vcpu", "memory_mib", "disk_mib"]
 METRICS: tuple[Metric, ...] = ("cpu_vcpu", "memory_mib", "disk_mib")
@@ -42,10 +44,42 @@ def maximum(amounts: list[Amount]) -> Amount:
     return Amount(**{key: max(getattr(a, key) for a in amounts) for key in METRICS})
 
 
+def expired(sample: "Sample", lifetime: float = 5) -> bool:
+    """Receiving a cached reading does not renew its measurement time."""
+    from .monitoring import elapsed
+
+    try:
+        age = elapsed(sample.sampled_at, now())
+    except (ValueError, OverflowError):
+        return True
+    return not -1 <= age < lifetime
+
+
+class AgentInfo(Schema):
+    instance: Name
+    worker: Worker
+    runtime: Runtime
+    resource_policy: SHA
+    fixture: bool
+    endpoints: dict[Name, SHA]
+    suites: dict[Name, SHA]
+    unavailable: dict[Name, Name] = Field(default_factory=dict)
+    owner: Name | None = None
+
+
+class Binding(Schema):
+    instance: Name
+    owner: Name
+    resource_policy: SHA
+
+
 class Sample(Schema):
     """Usage includes managed allocations. A worker can report its managed subset."""
 
     sampled_at: str = Field(default_factory=now)
+    agent: AgentInfo | None = None
+    connection_error: Name | None = None
+    coordinator_disk_mib: Count | None = None
     measured: Amount | None = None
     used: Amount
     managed: Amount = Field(default_factory=zero)
@@ -168,6 +202,7 @@ def size(policy: Resources, component: Component, metric: Metric, history: Histo
 
 
 class Sizing(Schema):
+    review_id: Name | None = Field(default=None, exclude_if=lambda s: s is None)
     phase: Name
     component: Name
     metric: Metric
@@ -182,7 +217,8 @@ def demand(
 ) -> Amount:
     """Sum concurrent components, take component-wise maxima over sequential phases."""
     phases = []
-    for phase, parts in job.requirements.phases.items():
+    # The canonical wire format sorts mappings. Derive a stable list in either process.
+    for phase, parts in sorted(job.requirements.phases.items()):
         items = []
         for component in parts:
             amounts: dict[str, int | float] = {}
@@ -209,6 +245,7 @@ def demand(
                             metric=metric,
                             source=source,
                             count=stats.count,
+                            review_id=stats.review_id,
                             reserved=amount,
                             peak=stats.peak if stats.count else None,
                         )
@@ -219,6 +256,8 @@ def demand(
 
 
 class Reservation(Schema):
+    remote: Binding | None = Field(default=None, exclude_if=lambda b: b is None)
+    coordinator_disk_mib: Count | None = Field(default=None, exclude_if=lambda v: v is None)
     worker: Name
     plan: Name
     entry: Count
@@ -280,6 +319,35 @@ def reservation(
     )
 
 
+def verified_claim(worker: Worker, job: Job, policy: Resources, claim: Reservation) -> bool:
+    """Recompute all static costs from the reported calibration inputs."""
+    history = {
+        _key(job, row.phase, row.component, row.metric): History(
+            count=row.count, peak=row.peak or 0, review_id=row.review_id
+        )
+        for row in claim.sizing
+    }
+    expected = reservation(worker, claim.plan, job, policy, history)
+    derived = {
+        "available_before",
+        "worker_jobs_at_start",
+        "endpoint_streams_at_start",
+        "reserved_parallelism",
+        "remote",
+        "context",
+        "coordinator_disk_mib",
+    }
+    return (
+        claim.remote is not None
+        and claim.remote.resource_policy == digest(policy.model_dump())
+        and claim.model_dump(exclude=derived) == expected.model_dump(exclude=derived)
+        and claim.coordinator_disk_mib == 2 * policy.fallbacks["runner_fixed"].disk_mib
+        and claim.worker_jobs_at_start > 0
+        and claim.endpoint_streams_at_start >= claim.streams
+        and claim.available_before is not None
+    )
+
+
 def reserved(claims: list[Reservation]) -> Amount:
     fixed = {c.instance: c.fixed for c in claims}
     return total([*fixed.values(), *(c.incremental for c in claims)])
@@ -329,6 +397,12 @@ def incompatible(worker: Worker, job: Job) -> str | None:
         return "os"
     if r.arch and architecture(r.arch) != architecture(worker.arch):
         return "arch"
+    if r.cpu_vendor and r.cpu_vendor.casefold() != (worker.cpu_vendor or "").casefold():
+        return "cpu_vendor"
+    if not {i.casefold() for i in r.instructions}.issubset(
+        i.casefold() for i in worker.instructions
+    ):
+        return "instructions"
     if not set(r.capabilities).issubset(worker.capabilities):
         return "capabilities"
     return None

@@ -10,13 +10,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .config import Name, Plan, Schema
-from .execution import FixtureRunner, Outcome, Run, Work, simulated_usage
+from .execution import FixtureRunner, Outcome, Run, Work, execute, simulated_usage
 from .files import (
     Conflict,
     CoreError,
     Invalid,
     canonical,
     digest,
+    joined,
     loads,
     mkdir,
     validate,
@@ -83,6 +84,7 @@ class SchedulerService:
         self.root = engine.root
         self.wake = asyncio.Event()
         self.stopping = False
+        self.closing = False
         self.pending: dict[str, tuple[Active, asyncio.Task[Outcome]]] = {}
 
     def stop(self) -> None:
@@ -124,6 +126,8 @@ class SchedulerService:
         inspecting = False
         try:
             raw = await asyncio.wait_for(reader.readline(), timeout=10)
+            if self.closing:
+                raise Conflict("Scheduler shutting down")
             req = validate(Request, loads(raw))
             inspecting = req.action == "status"
             if (
@@ -163,35 +167,9 @@ class SchedulerService:
                 await writer.wait_closed()
 
     async def _execute(self, work: Work) -> Outcome:
-        # Native harnesses time the *episode* after setup, never staging or cleanup.
-        deadline = asyncio.timeout(
-            None
-            if work.job.benchmark in self.engine.workspace.prepared
-            else work.job.timeout_seconds
+        return await execute(
+            work, self.runner, native=work.job.benchmark in self.engine.workspace.prepared
         )
-        try:
-            async with deadline:
-                return await self.runner(work)
-        except TimeoutError:
-            # A timeout inside a runner could be a transport failure. It is not
-            # evidence that a published time limit was exhausted.
-            if deadline.expired():
-                return Outcome(
-                    Result(
-                        grade_validity="ungraded", category="published_limit", reason="task_timeout"
-                    )
-                )
-            return Outcome(
-                Result(grade_validity="ungraded", category="unknown", reason="runner_timeout")
-            )
-        except Invalid:
-            return Outcome(
-                Result(
-                    grade_validity="ungraded",
-                    category="configuration_error",
-                    reason="invalid_runner_input",
-                )
-            )
 
     def _harvest(self) -> None:
         for attempt, (active, task) in list(self.pending.items()):
@@ -206,10 +184,14 @@ class SchedulerService:
             self.engine.finish(active, outcome)
             del self.pending[attempt]
         for active in self.engine.running:
-            if active.stop and active.id in self.pending:
+            if active.stop and active.id in self.pending and not active.claim.remote:
                 task = self.pending[active.id][1]
                 if not task.cancelling():
                     task.cancel()
+
+    async def _initialize(self) -> None:
+        if self.startup:
+            await joined(self.startup)
 
     async def _loop(self) -> None:
         while True:
@@ -230,39 +212,51 @@ class SchedulerService:
                 task.add_done_callback(lambda _: self.wake.set())
                 self.pending[work.active.id] = work.active, task
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self.wake.wait(), timeout=1.0)
+                async with asyncio.timeout(1.0):
+                    await self.wake.wait()
+
+    async def _finalize(self) -> None:
+        """Finish all work while the process still owns the scheduler lock."""
+        for _, task in self.pending.values():
+            task.cancel()
+        await asyncio.gather(*(t for _, t in self.pending.values()), return_exceptions=True)
 
     async def serve(self, *, ready: asyncio.Event | None = None, signals: bool = False) -> None:
+        with self.engine.ownership():
+            try:
+                await self._initialize()
+                await self._serve(ready, signals)
+            finally:
+                await self._finalize()
+
+    async def _serve(self, ready: asyncio.Event | None, signals: bool) -> None:
         sock = address(self.root)
         mkdir(sock.parent)
         loop = asyncio.get_running_loop()
-        with self.engine.ownership():
-            if self.startup:
-                await asyncio.to_thread(self.startup)
-            # The scheduler lock owns socket cleanup. Never unlink another live socket.
-            if sock.exists():
-                with socket.socket(socket.AF_UNIX) as probe:
-                    if probe.connect_ex(str(sock)) == 0:
-                        raise Conflict("A scheduler already serves this storage root")
-                sock.unlink()
-            server = await asyncio.start_unix_server(self.client, path=str(sock), limit=MAX_COMMAND)
-            os.chmod(sock, 0o600)
+        # The scheduler lock owns socket cleanup. Never unlink another live socket.
+        if sock.exists():
+            with socket.socket(socket.AF_UNIX) as probe:
+                if probe.connect_ex(str(sock)) == 0:
+                    raise Conflict("A scheduler already serves this storage root")
+            sock.unlink()
+        server = await asyncio.start_unix_server(self.client, path=str(sock), limit=MAX_COMMAND)
+        os.chmod(sock, 0o600)
+        if signals:
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(sig, self.stop)
+        if ready:
+            ready.set()
+        try:
+            async with server, self.engine.monitors.sampling():
+                try:
+                    await self._loop()
+                finally:
+                    self.closing = True
+        finally:
             if signals:
                 for sig in (signal.SIGINT, signal.SIGTERM):
-                    loop.add_signal_handler(sig, self.stop)
-            if ready:
-                ready.set()
-            try:
-                async with server, self.engine.monitors.sampling():
-                    await self._loop()
-            finally:
-                if signals:
-                    for sig in (signal.SIGINT, signal.SIGTERM):
-                        loop.remove_signal_handler(sig)
-                sock.unlink(missing_ok=True)
-                for _, t in self.pending.values():
-                    t.cancel()
-                await asyncio.gather(*(t for _, t in self.pending.values()), return_exceptions=True)
+                    loop.remove_signal_handler(sig)
+            sock.unlink(missing_ok=True)
 
 
 class LocalService(SchedulerService):

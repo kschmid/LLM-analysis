@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Literal, TypeVar
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
 from .config import Count, Name, Schema, Text, Versioned
 from .files import IntegrityError, digest, file_digest, lock, now, read_json, sync_tree, write_json
@@ -39,14 +39,52 @@ class Active(Versioned):
     stop: Literal["pause", "cancel"] | None = None
 
 
+class ExecutionTime(Schema):
+    """Worker-clock interval, separate from dispatch and coordinator receipt."""
+
+    started_at: Text
+    finished_at: Text
+
+    @model_validator(mode="after")
+    def ordered(self):
+        from .monitoring import instant
+
+        if instant(self.finished_at) < instant(self.started_at):
+            raise ValueError("Execution end precedes start")
+        return self
+
+
 class Receipt(Versioned):
     """Written before changing the attempt's scheduler status."""
 
     active: Active
+    interval: ExecutionTime | None = Field(default=None, exclude_if=lambda s: s is None)
+    received_at: Text | None = Field(default=None, exclude_if=lambda s: s is None)
     finished_at: Text
     result: Result
     files: dict[str, SHA]
     observations: list[Observation] = Field(default_factory=list)
+
+    @property
+    def started_at(self) -> str:
+        return self.interval.started_at if self.interval else self.active.started_at
+
+    @property
+    def clock(self) -> str | None:
+        remote = self.active.claim.remote
+        if not remote:
+            return None
+        return remote.instance if self.interval else "uncertain"
+
+    @model_validator(mode="after")
+    def chronology(self):
+        if self.interval and (
+            self.received_at is None
+            or not self.active.claim.remote
+            or self.interval.finished_at != self.finished_at
+        ):
+            raise ValueError("Invalid worker execution interval")
+        return self
 
 
 class ReceiptEnvelope(Receipt):
@@ -56,6 +94,7 @@ class ReceiptEnvelope(Receipt):
 
 
 class Completed(Schema):
+    staged_bytes: Count | None = Field(default=None, exclude_if=lambda n: n is None)
     grade_validity: Name | None = Field(default=None, exclude_if=lambda s: s is None)
     reason: Name | None = Field(default=None, exclude_if=lambda s: s is None)
     stop_requested: Literal["pause", "cancel"] | None = Field(
@@ -76,7 +115,7 @@ class Completed(Schema):
             self.grade_validity != receipt.result.grade_validity
             or self.reason != receipt.result.reason
             or self.worker != receipt.active.claim.worker
-            or self.started_at != receipt.active.started_at
+            or self.started_at != receipt.started_at
             or self.stop_requested != receipt.active.stop
         ):
             raise IntegrityError("Stored attempt summary conflicts with its receipt")
@@ -95,16 +134,27 @@ EventKind = Literal["successful_run", "verified_restart"]
 
 
 class Resolution(Schema):
+    clock: Name | None = Field(default=None, exclude_if=lambda s: s is None)
+    dispatched_at: Text | None = Field(default=None, exclude_if=lambda s: s is None)
     kind: EventKind
     at: Text
     evidence: Name
 
 
 class Incident(Schema):
+    clock: Name | None = Field(default=None, exclude_if=lambda s: s is None)
+    received_at: Text | None = Field(default=None, exclude_if=lambda s: s is None)
     endpoint: Name
     at: Text
     resolve_on: list[EventKind]
     resolution: Resolution | None = None
+
+    def precedes(self, event: Resolution) -> bool:
+        if self.clock == event.clock and self.clock != "uncertain":
+            return self.at < event.at
+        # Across hosts, require the later job to have been dispatched after
+        # the incident was received. The hosts' wall clocks may disagree.
+        return (self.received_at or self.at) < (event.dispatched_at or event.at)
 
 
 class LivePlan(Versioned):
@@ -284,14 +334,22 @@ class StateStore:
         observations: list[Observation],
         *,
         expected: dict[str, str] | None = None,
+        interval: ExecutionTime | None = None,
     ) -> Receipt:
         self._require_owner()
         files = evidence_files(self.native(active))
         if expected is not None and files != expected:
             raise IntegrityError("Runner evidence changed before receipt")
         sync_tree(self.native(active))
+        at = now()
         receipt = Receipt(
-            active=active, result=result, observations=observations, finished_at=now(), files=files
+            active=active,
+            result=result,
+            observations=observations,
+            finished_at=interval.finished_at if interval else at,
+            files=files,
+            received_at=at if interval else None,
+            interval=interval,
         )
         write_json(
             self.receipt_path(active.claim.plan, active.claim.job, active.id),

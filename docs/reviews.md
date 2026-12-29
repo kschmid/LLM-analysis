@@ -64,3 +64,15 @@ The second review found that a crash between receipt publication and snapshot re
 Loopback checks switched a healthy provider to malformed responses. Metrics became stale without an incident or a retry. A separate command-line watcher received successive JSON snapshots and disconnected without interrupting the job. Upgrade checks resumed paused runs from 0.1.1 and 0.4.2 with both grades verified.
 
 All 763 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 105 focused tests and a subsequent archive recheck that included both added index tests. Discovery verifies the status file checksum even for a negative match. Ruff, mypy, source distribution, installed wheel, loopback measurement, reuse, profile export and guide checks passed.
+
+## Remote workers 0.5.1
+
+Three independent review passes covered worker placement, durable assignment and cleanup, operator controls, progress and transfer. The [worker tests](../tests/test_remote.py) and [fault injections](../tests/test_remote_review.py) check delayed commands after a graceful pause, a lost reply during `--wait`, stale resource samples, a replacement worker, policy changes, a failed journal sync and recovery during immediate pause. They also cover a grade arriving after its worker configuration changed and an older success delivered after a later outage.
+
+A second review found that reordering mapping keys could invalidate a legitimate multi-phase reservation. An isolated run reproduced the rejection in both Harbor jobs. It also exposed competition between incoming evidence and local starts, including when staging and archive are separate filesystems. The closing review passed 197 focused tests plus independent probes. The worker now retires attempts only after confirming deletion, including on slow filesystems.
+
+A separate SSH test used two isolated Debian guests, one x86-64 and one emulated ARM64, with a macOS coordinator. Both workers handled text jobs. Only the x86-64 worker ran the architecture-specific verifier. Two plans on distinct synthetic endpoints had six attempts in flight at forced scheduler termination. Restarting from the installed wheel recovered all six. Their two archives contained 48 valid grades in 60 unique attempts with 12 simulated outages. No production service or benchmark queue was used.
+
+The final native SSH run used an installed wheel on the coordinator and isolated releases of Harbor and EvalScope on x86-64 Linux. The worker ran an invented GPQA item, a model-driven Harbor task against a loopback model and a Harbor reference solution. All three grades and 478 files verified centrally. No pending worker entries or trial containers remained. A separate upgrade check resumed a paused 0.5.0 plan and verified its old and new grades.
+
+All 843 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 151 focused tests. Ruff, mypy, source distribution, wheel, loopback measurement, reuse, profile export and guide checks passed.

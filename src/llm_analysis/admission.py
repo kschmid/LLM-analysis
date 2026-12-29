@@ -17,6 +17,7 @@ from .resources import (
     endpoint_blocker,
     incompatible,
     reservation,
+    reserved,
     worker_blocker,
     zero,
 )
@@ -54,41 +55,53 @@ def placements(
     claims: list[Reservation],
     samples: dict[str, Sample],
     datasets: DatasetCache,
+    *,
+    static: bool = False,
 ) -> tuple[list[Reservation], list[str]]:
     """One endpoint per plan. Place on the least occupied compatible worker."""
-    if job.benchmark == BASE:
-        from importlib.util import find_spec
-        from pathlib import Path
+    from .remote.checks import client_error, difference
 
-        from .files import file_digest
-        from .transport import authorization
-
-        endpoint = workspace.profile(spec.endpoint_id)
-        try:
-            authorization(endpoint)
-        except Invalid:
-            return [], ["missing_endpoint_credentials"]
-        interface = endpoint.interface
-        if interface and interface.tokenizer_file:
-            if find_spec("tokenizers") is None:
-                return [], ["missing_tokenizers_package"]
-            try:
-                if file_digest(Path(interface.tokenizer_file)) != interface.tokenizer_sha256:
-                    return [], ["tokenizer_checksum_mismatch"]
-            except OSError:
-                return [], ["missing_tokenizer_file"]
+    client_issue = (
+        client_error(workspace.profile(spec.endpoint_id))
+        if (
+            job.benchmark == BASE
+            and not static
+            and workspace.remotes.keys() != workspace.workers.keys()
+        )
+        else None
+    )
+    if client_issue and not workspace.remotes:
+        return [], [client_issue]
     local = [c for c in claims if c.plan == spec.id]
     reason = endpoint_blocker(spec.system["operating_points"], local, job)
     if reason:
         return [], [reason]
     artifacts = spec.protocols[job.benchmark].artifacts
-    for dataset in artifacts.datasets:
-        if not datasets.available(dataset):
-            return [], [f"missing_or_corrupt_dataset/{dataset.id}/{dataset.sha256}"]
+    dataset_issue = None
+    if workspace.remotes.keys() != workspace.workers.keys():
+        for dataset in artifacts.datasets:
+            if not datasets.available(dataset):
+                dataset_issue = f"missing_or_corrupt_dataset/{dataset.id}/{dataset.sha256}"
+                break
+    if dataset_issue and not workspace.remotes:
+        return [], [dataset_issue]
     fits = []
     blockers = []
     for worker in workspace.workers.values():
         failure = incompatible(worker, job)
+        remote = worker.id in workspace.remotes
+        if not failure:
+            if remote and not static:
+                failure = difference(workspace, worker, samples[worker.id], spec, job)
+                if failure in (
+                    "worker_unreachable",
+                    "worker_unavailable",
+                    "worker_busy",
+                    "worker_recovering",
+                ):
+                    failure = "unverified_installation/" + failure
+            elif not remote:
+                failure = client_issue or dataset_issue
         if failure is None:
             images = samples[worker.id].images
             selected = artifacts.images
@@ -107,7 +120,10 @@ def placements(
                     try:
                         native_limits(frozen, job.task, job.requirements)
                         compatible(
-                            workspace.profile(spec.endpoint_id), job.generation, frozen.manifest
+                            workspace.profile(spec.endpoint_id),
+                            job.generation,
+                            frozen.manifest,
+                            local_credentials=not (remote or static),
                         )
                     except Invalid as exc:
                         failure = "incompatible_endpoint/" + str(exc)
@@ -127,6 +143,27 @@ def placements(
             except Invalid as exc:
                 blockers.append(f"{worker.id}/{exc}")
                 continue
+            if remote:
+                # The worker's scratch space and images stay on its own host.
+                # Reserve a runner's output twice on the coordinator until the
+                # exact transfer size is known (staging plus publication).
+                demand.coordinator_disk_mib = (
+                    2 * workspace.resources.fallbacks["runner_fixed"].disk_mib
+                )
+            free = samples[worker.id].coordinator_disk_mib
+            if free is not None:
+                combined = [*claims, demand]
+                held = sum(c.coordinator_disk_mib or 0 for c in combined)
+                # Budget is expressed as twice the smaller volume when state
+                # and archive differ. Each local reservation needs a full
+                # allocation on the state volume as well as publication room.
+                held += (
+                    2
+                    * reserved([c for c in combined if c.worker not in workspace.remotes]).disk_mib
+                )
+                if free < held:
+                    blockers.append(f"{worker.id}/coordinator_disk_mib")
+                    continue
             failure = worker_blocker(
                 worker, workspace.resources, claims, demand, samples[worker.id]
             )
@@ -195,6 +232,8 @@ def preview(
         key: Sample(
             used=zero(),
             images=samples[key].images,
+            agent=samples[key].agent,
+            connection_error=samples[key].connection_error,
             qualified=samples[key].qualified,
             absent=samples[key].absent,
             qualification_errors=samples[key].qualification_errors,

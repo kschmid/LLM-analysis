@@ -229,12 +229,18 @@ def _requirements(default: Requirements, task: Requirements | None) -> Requireme
     if task is None:
         return default
     a, b = default.worker, task.worker
-    if (a.os and b.os and a.os != b.os) or (a.arch and b.arch and a.arch != b.arch):
+    if (
+        (a.os and b.os and a.os != b.os)
+        or (a.arch and b.arch and a.arch != b.arch)
+        or (a.cpu_vendor and b.cpu_vendor and a.cpu_vendor.casefold() != b.cpu_vendor.casefold())
+    ):
         raise Invalid("Conflicting task and benchmark worker requirements")
     return Requirements(
         worker=WorkerRequirements(
             os=a.os or b.os,
             arch=a.arch or b.arch,
+            cpu_vendor=a.cpu_vendor or b.cpu_vendor,
+            instructions=sorted(set(a.instructions + b.instructions)),
             capabilities=sorted(set(a.capabilities + b.capabilities)),
         ),
         context=max(default.context, task.context),

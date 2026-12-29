@@ -45,11 +45,16 @@ class Durations:
     def add(self, spec: Resolved, job: Job, receipt: Receipt) -> None:
         result, active = receipt.result, receipt.active
         claim = active.claim
-        eligible = result.complete and result.category not in (
-            "endpoint_unavailable",
-            "benchmark_defect",
-            "configuration_error",
-            "unknown",
+        eligible = (
+            receipt.clock != "uncertain"
+            and result.complete
+            and result.category
+            not in (
+                "endpoint_unavailable",
+                "benchmark_defect",
+                "configuration_error",
+                "unknown",
+            )
         )
         identity = (
             spec.effective_identity(job, claim.context if claim.reserved_parallelism else None)
@@ -57,7 +62,7 @@ class Durations:
             else None
         )
         try:
-            a = instant(active.started_at).timestamp()
+            a = instant(receipt.started_at).timestamp()
             b = instant(receipt.finished_at).timestamp()
         except (OverflowError, OSError, ValueError):
             return

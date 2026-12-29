@@ -86,6 +86,11 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "serve", help="run the foreground scheduler for the configured installation"
     )
+    worker = commands.add_parser(
+        "serve-worker", help="execute work for one scheduler on this machine"
+    )
+    worker.add_argument("--worker", required=True)
+    commands.add_parser("worker-channel", help="bridge an SSH connection to the local worker")
     restart = commands.add_parser(
         "verified-restart", help="record an independently confirmed endpoint restart"
     )
@@ -257,7 +262,7 @@ async def _wait(root: Path, target: str, action: str) -> dict:
                 return {"state": "paused"}
         elif info["state"] in FINISHED or (action == "pause" and info["state"] == "paused"):
             return info
-        elif info.get("blocker") == "uncertain_ownership":
+        elif action != "submit" and info.get("blocker") == "uncertain_ownership":
             raise Conflict("Cannot confirm worker ownership")
         elif action == "pause" and info["state"] == "running":
             raise Conflict("Pause was released by another client")
@@ -275,7 +280,16 @@ async def _submit(args: argparse.Namespace, config: Path) -> int:
         from .execution import Usage
 
         usage: Usage = simulated_usage
-        if workspace.prepared:
+        if workspace.remotes:
+            from .remote.coordinator import Cluster
+
+            records = await Cluster(workspace, args.root).preview()
+
+            def available(worker):
+                return records[worker.id]
+
+            usage = available
+        elif workspace.prepared:
             from .bench.qualification import Qualification
 
             qualified = Qualification(workspace, args.root)
@@ -381,6 +395,14 @@ async def run(args: argparse.Namespace) -> int:
     elif action == "update-profile":
         update_profile(args.archive, args.attempt, args.profile, args.output)
         print(f"Wrote {args.output}")
+    elif action == "serve-worker":
+        from .remote.agent import Agent
+
+        await Agent(load_workspace(config), args.root, args.worker).serve(signals=True)
+    elif action == "worker-channel":
+        from .remote.link import bridge
+
+        bridge(args.root)
     elif action == "serve":
         service = application(load_workspace(config), args.root)
         await service.serve(signals=True)

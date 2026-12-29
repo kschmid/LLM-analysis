@@ -14,7 +14,7 @@ from .monitoring import Activity
 from .planning import Job, Protocol
 from .protocols import Fixtures, Result
 from .resources import Observation, Sample, zero
-from .state import Active
+from .state import Active, ExecutionTime
 
 
 @dataclass(frozen=True)
@@ -51,6 +51,7 @@ class Outcome:
     result: Result
     observations: list[Observation] = field(default_factory=list)
     files: dict[str, str] | None = None
+    interval: ExecutionTime | None = None
 
 
 Run = Callable[[Work], Awaitable[Outcome]]
@@ -140,3 +141,29 @@ class FixtureRunner:
             return Outcome(Result.model_validate(payload.get("result")))
         except ValueError:
             raise IntegrityError("Unreadable fixture verdict") from None
+
+
+async def execute(work: Work, runner: Run, *, native: bool) -> Outcome:
+    # Native harnesses time the *episode* after setup, never staging or cleanup.
+    deadline = asyncio.timeout(None if native else work.job.timeout_seconds)
+    try:
+        async with deadline:
+            return await runner(work)
+    except TimeoutError:
+        # A timeout inside a runner could be a transport failure. It is not
+        # evidence that a published time limit was exhausted.
+        if deadline.expired():
+            return Outcome(
+                Result(grade_validity="ungraded", category="published_limit", reason="task_timeout")
+            )
+        return Outcome(
+            Result(grade_validity="ungraded", category="unknown", reason="runner_timeout")
+        )
+    except Invalid:
+        return Outcome(
+            Result(
+                grade_validity="ungraded",
+                category="configuration_error",
+                reason="invalid_runner_input",
+            )
+        )

@@ -1,5 +1,6 @@
 """Strict configuration input and crash-safe single-writer filesystem primitives."""
 
+import asyncio
 import contextlib
 import fcntl
 import hashlib
@@ -7,7 +8,7 @@ import json
 import math
 import os
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, TypeVar
@@ -199,3 +200,21 @@ def lock(path: Path, *, wait: bool = False) -> Iterator[None]:
         except BlockingIOError:
             raise Conflict(f"Already locked: {path.name}") from None
         yield
+
+
+T = TypeVar("T")
+
+
+async def joined(function: Callable[..., T], *args: Any, settling: bool = False) -> T:
+    """A cancelled client must not leave a background copy racing cleanup."""
+    task = asyncio.create_task(asyncio.to_thread(function, *args))
+    interrupted = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            interrupted = True
+    result = task.result()
+    if interrupted and not settling:
+        raise asyncio.CancelledError
+    return result

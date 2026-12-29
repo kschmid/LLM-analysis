@@ -6,15 +6,14 @@ import fcntl
 import os
 import sys
 import tempfile
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 import psutil
 
 from ..config import Amount
 from ..execution import Outcome, Work
-from ..files import CoreError, IntegrityError, Invalid, mkdir, now, write_json
+from ..files import CoreError, IntegrityError, Invalid, joined, mkdir, now, write_json
 from ..installation import Workspace
 from ..planning import Job
 from ..state import Active
@@ -23,23 +22,6 @@ from .guard import Guard
 from .models import Manifest
 from .qualification import Qualification
 from .relay import Relay, requires_model
-
-T = TypeVar("T")
-
-
-async def joined(function: Callable[..., T], *args: Any, settling: bool = False) -> T:
-    """A cancelled client must not leave a background copy racing cleanup."""
-    task = asyncio.create_task(asyncio.to_thread(function, *args))
-    interrupted = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            interrupted = True
-    result = task.result()
-    if interrupted and not settling:
-        raise asyncio.CancelledError
-    return result
 
 
 async def track(
@@ -208,6 +190,8 @@ class NativeRunner:
         if not pair:
             raise Invalid("No matching application manifest")
         locked, venv = pair
+        if not venv:
+            raise Invalid("No local application environment for this task")
         scratch = self.scratch(work.active)
         if scratch.exists() or scratch.is_symlink() or scratch.parent.is_symlink():
             raise IntegrityError("Existing native attempt must be reconciled first")
