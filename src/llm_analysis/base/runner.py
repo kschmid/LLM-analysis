@@ -14,6 +14,7 @@ from ..transport import Connection
 from .corpus import Codec, Corpus, generate, preserve
 from .evidence import Journal
 from .replay import replay, source_attempt
+from .review import validate_decision
 from .session import Session
 from .settings import BASE, VERSION
 
@@ -47,6 +48,11 @@ class BaseRunner:
             codec = Codec(work.profile.interface or Interface())
         except (IntegrityError, OSError):
             raise Invalid("The tokenizer is unavailable or changed since admission") from None
+        decision = work.job.capacity_review
+        if decision:
+            if self.workspace.replay:
+                raise Invalid("Cannot apply a capacity review to a replay")
+            validate_decision(decision, work.profile, cfg, work.job.generation)
         origin = self.workspace.replay
         source = source_attempt(Path(origin.archive), origin.attempt_id) if origin else None
         origin_sha = file_digest(source / "index.json") if source else None
@@ -76,6 +82,7 @@ class BaseRunner:
         journal = Journal(work.native, client, codec)
         verified: list[Point] = []
         uncertainties: list[str] = []
+        review_fields: dict = {}
         try:
             if source:
                 verified, uncertainties = await replay(
@@ -83,7 +90,19 @@ class BaseRunner:
                 )
             else:
                 session = Session(journal, cfg, corpus, work.job.generation)
-                await session.run()
+                await session.run(conditional=bool(decision and decision.proof))
+                if decision:
+                    inherited = bool(decision.proof and not session.search)
+                    review_fields = {
+                        "capacity_review": {
+                            **decision.summary(),
+                            "outcome": "inherited" if inherited else "direct_check",
+                            "recheck_reason": session.recheck,
+                        },
+                        "inherited_points": [p.model_dump() for p in session.points]
+                        if inherited
+                        else [],
+                    }
                 if session.search:
                     verified = session.search.confirmed
                     uncertainties = session.search.uncertainties
@@ -97,12 +116,19 @@ class BaseRunner:
                     if c["verdict"] in ("transient", "inconclusive", "unsupported")
                 ]
             )
+        for issue in (journal.capacity.problem, journal.servers.problem):
+            if issue:
+                if issue not in uncertainties:
+                    uncertainties.append(issue)
+                verified = []
         work.activity.mark("collection")
         index = journal.finish(
             [] if "non_monotonic" in uncertainties else verified,
             uncertainties=uncertainties,
             replay_index_sha256=origin_sha,
             protocol_version=VERSION,
+            attempt_consistency_checked=True,
+            **review_fields,
             prior_capacity=work.profile.capacity_evidence.model_dump()
             if work.profile.capacity_evidence
             else None,
@@ -124,6 +150,11 @@ class BaseRunner:
                 "capacity_failure",
             ]
         }
+        metrics: dict[str, str | int | float | bool] = dict(counts)
+        if review_fields:
+            metrics["capacity_source"] = review_fields["capacity_review"]["outcome"]
+            if reason := review_fields["capacity_review"]["recheck_reason"]:
+                metrics["capacity_recheck_reason"] = reason
         partial = bool(
             uncertainties
             or counts["inconclusive"]
@@ -141,15 +172,15 @@ class BaseRunner:
                 grade_validity="ungraded",
                 category="endpoint_unavailable",
                 reason="no_response",
-                measurements=counts,
+                measurements=metrics,
             )
         elif partial:
             result = Result(
                 grade_validity="under_review",
                 category="unknown",
                 reason="incomplete_evidence",
-                measurements=counts,
+                measurements=metrics,
             )
         else:
-            result = Result(grade_validity="not_applicable", measurements=counts)
+            result = Result(grade_validity="not_applicable", measurements=metrics)
         return commit_outcome(work, result)

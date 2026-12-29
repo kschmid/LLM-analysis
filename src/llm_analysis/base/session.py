@@ -10,6 +10,7 @@ from .checks import Case
 from .corpus import Corpus, InsufficientSpace, fill, retrieval
 from .evidence import Journal
 from .numerical import layout, prefix, stream, trace_body
+from .repeats import RepeatChecks
 from .settings import Category, MeasurementProfile, grid, positions, supported
 from .workloads import chat, fixed, performance_task, vision
 
@@ -36,6 +37,7 @@ class Session:
         self.search: Discovery | None = None
         self.retrieved: set[tuple[int, int]] = set()
         self.controls: set[str] = set()
+        self.recheck: str | None = None
 
     def body(self, fields: Json, output: int, *, timed: bool = False) -> Json:
         return {**fields, **parameters(self.endpoint, self.generation, output, stream=timed)}
@@ -45,9 +47,12 @@ class Session:
             Case(family=category, scenario=category, reserved_output=self.output), reason
         )
 
-    async def run(self) -> None:
-        if self.endpoint.prior_verified():
+    async def run(self, *, conditional: bool = False) -> None:
+        if conditional:
+            self.log.repeat = RepeatChecks()
+        if self.endpoint.prior_verified() and not conditional:
             self.points = self.endpoint.points()
+        retrieval_started = False
         for category in self.settings.categories:
             if category == "load":
                 output = min(16, self.output, self.endpoint.output_ceiling or self.output)
@@ -56,7 +61,10 @@ class Session:
                     [self.body(chat("Reply with the single word ready."), output, timed=True)],
                 )
             elif category == "capacity":
-                await self.capacity()
+                if self.log.repeat:
+                    self.points = self.endpoint.points()
+                else:
+                    await self.capacity()
             elif category == "functional" and (
                 "capacity" not in self.settings.categories or self.points
             ):
@@ -68,11 +76,28 @@ class Session:
             elif not self.points:
                 self.unavailable(category, "no_verified_operating_point")
             elif category == "retrieval":
+                retrieval_started = True
                 await self.retrieval_sweep()
             elif category == "numerical":
                 await self.numerical()
             elif category == "performance":
                 await self.performance()
+            if self.log.repeat and self.points and self.log.repeat.doubt:
+                await self.reconfirm(self.log.repeat.doubt, retrieval_started)
+        if self.log.repeat and (
+            reason := self.log.repeat.complete(
+                self.settings.retrieval.selected(self.endpoint.points())
+            )
+        ):
+            await self.reconfirm(reason, retrieval_started)
+
+    async def reconfirm(self, reason: str, retrieval_started: bool) -> None:
+        self.recheck = reason
+        self.log.repeat = None
+        # Do not silently repeat a retrieval or treat its answer as a capacity verdict.
+        await self.capacity()
+        if retrieval_started:
+            await self.retrieval_sweep()
 
     def _retrieval(
         self, p: int, length: int, *, salt: str = "", timed: bool = False, output: int | None = None
@@ -89,11 +114,11 @@ class Session:
         return bodies, records
 
     async def capacity(self) -> None:
-        combined = "retrieval" in self.settings.categories
 
         async def measure(point: Point, reason: str, retry: int) -> Finding:
             p = point.parallelism
             length = point.context - self.output - self.frame
+            combined = "retrieval" in self.settings.categories and (p, length) not in self.retrieved
             case = Case(
                 family="capacity",
                 scenario="retrieval" if combined else "fill",
@@ -135,11 +160,28 @@ class Session:
             minimum_context=self.output + self.frame + 1,
             save=save,
         )
+        issue = self.log.capacity.problem
+        if issue and issue not in self.search.uncertainties:
+            self.search.uncertainties.append(issue)
+            save(self.search)
         self.points = self.search.maxima
         self.log.points = self.points
 
     async def retrieval_sweep(self) -> None:
-        for p, limit in shared_limits(self.points, self.frame, self.output):
+        requested = self.settings.retrieval.sweep_parallelism
+        selected = self.settings.retrieval.selected(self.points)
+        if requested:
+            for streams in sorted(set(requested) - {pt.parallelism for pt in selected}):
+                self.log.missing(
+                    Case(
+                        family="retrieval",
+                        scenario="retrieval",
+                        parallelism=streams,
+                        reserved_output=self.output,
+                    ),
+                    "outside_verified_point",
+                )
+        for p, limit in shared_limits(selected, self.frame, self.output):
             if limit < 1:
                 self.log.missing(
                     Case(
@@ -155,6 +197,7 @@ class Session:
             for length in grid(limit, self.settings.minimum_length):
                 if (p, length) in self.retrieved:
                     continue
+                self.retrieved.add((p, length))
                 case = Case(
                     family="retrieval",
                     scenario="retrieval",

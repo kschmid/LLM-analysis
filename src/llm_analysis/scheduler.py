@@ -349,6 +349,19 @@ class Scheduler:
                         # would keep postponing an otherwise eligible isolated job.
                         break
                     continue
+                if job.capacity_review and job.capacity_review.proof:
+                    # Each new repetition requires the same evidence approved at submission.
+                    binding = self.workspace.capacity_reviews.get(spec.endpoint_id)
+                    settings = self.workspace.measurements
+                    if (
+                        not binding
+                        or not settings
+                        or binding.decision(profile, settings, job.generation)
+                        != job.capacity_review
+                    ):
+                        live.blocked = "configuration_changed"
+                        changed = True
+                        break
                 self.cursor = pid
                 try:
                     choice = options[0]

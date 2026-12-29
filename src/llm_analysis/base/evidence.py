@@ -10,8 +10,10 @@ from ..config import Point
 from ..files import atomic_bytes, canonical, digest, now, read_json, write_json
 from ..transport import Connection, Json, route
 from .capacity import Finding
-from .checks import Case, assess
+from .checks import Case, assess, residency
+from .consistency import CapacityChecks, Fingerprints
 from .corpus import Codec
+from .repeats import RepeatChecks
 from .settings import supported
 
 
@@ -49,10 +51,15 @@ class Journal:
         self.codec = codec
         self.cases: list[Json] = []
         self.points = connection.profile.points()
+        self.repeat: RepeatChecks | None = None
+        self.servers = Fingerprints()
+        self.capacity = CapacityChecks()
 
     def _save(self, case: Case, finding: Finding, details: Json, key: str, count: int) -> Finding:
         folder = f"case-{len(self.cases):06d}"
         finding.evidence = folder
+        if self.repeat:
+            self.repeat.observe(case, finding, details)
         observation = {
             "schema_version": 1,
             "case": case.model_dump(),
@@ -164,6 +171,22 @@ class Journal:
         group, answers, wall = await self.client.batch(
             packets, [route(b) for b in bodies], trace=trace
         )
+        for answer in answers:
+            self.servers.add(answer.fingerprint, answer.raw)
+        if self.repeat:
+            if self.servers.problem:
+                self.repeat.doubt = self.servers.problem
+            elif (
+                case.family == "retrieval"
+                and any(
+                    p.context == case.context and p.parallelism == case.parallelism
+                    for p in self.points
+                )
+                and not any(a.error for a in answers)
+            ):
+                capacity = residency(case.model_copy(update={"family": "capacity"}), answers, group)
+                if capacity.verdict != "confirmed":
+                    self.repeat.doubt = capacity.reason
         for i, reply in enumerate(answers):
             write_json(folder / f"response-{i}.json", asdict(reply), replace=False)
         finding, details = assess(case, bodies, answers, wall, group, self.codec)
@@ -183,6 +206,20 @@ class Journal:
             for i, a in enumerate(answers)
         ):
             finding = Finding(verdict="inconclusive", reason="actual_formatted_length_conflict")
+        self.capacity.observe(
+            case,
+            finding,
+            explicit_rejection=any(a.error == "capacity_failure" for a in answers),
+            verified=case.family == "capacity"
+            or (
+                case.family == "retrieval"
+                and finding.verdict == "confirmed"
+                and residency(
+                    case.model_copy(update={"family": "capacity"}), answers, group
+                ).verdict
+                == "confirmed"
+            ),
+        )
         if case.family == "performance":
             deployment = self.client.profile.deployment
             gpu_count = deployment.serving_settings.get("gpu_count") if deployment else None

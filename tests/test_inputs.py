@@ -14,6 +14,7 @@ from llm_analysis.protocols import Result
 
 INPUTS = {
     "installation": "installation",
+    "capacity-review": "capacity-review",
     "harbor-recipe": "recipe",
     "prepared-plan": "plan",
     "prepared-endpoint": "endpoint",

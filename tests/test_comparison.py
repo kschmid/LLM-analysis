@@ -507,7 +507,7 @@ class Sensitivity(SyntheticEndpoint):
     def trace(self, body):
         response = super().trace(body)
         alone = len(body["streams"]) == 1
-        response["system_fingerprint"] = "other" if self.changed and alone else "fixed"
+        response["system_fingerprint"] = "other" if self.changed and alone else "fixture-v1"
         for step in response["steps"]:
             for stream in step["members"]:
                 stream["top"] = top(body["top_k"], self.solo if alone else self.batch)
@@ -553,12 +553,11 @@ def test_solo_fingerprint_cannot_widen_layout_limits(tmp_path):
             for r in affected
         )
     assert any(
-        "layout_sensitivity" in e.point and e.reason == "calibration_fingerprint_changed"
+        e.side == "calibration" and e.reason == "server_fingerprint_changed"
         for e in pair.exclusions
     )
     assert any(
-        e.reason == "layout_control_identity_changed"
-        for e in join(old, changed, matching).exclusions
+        e.reason == "server_fingerprint_changed" for e in join(old, changed, matching).exclusions
     )
 
 

@@ -104,6 +104,7 @@ def _job(
         "isolation_reason": job.isolation_reason,
         "llm_activity": job.sources.get("llm_activity"),
         "streams_per_job": job.requirements.streams,
+        **({"capacity_review": job.capacity_review.summary()} if job.capacity_review else {}),
         "attempts": len(progress.attempts) + bool(progress.active),
         "state": _state(progress, plan_blocker),
         "scheduler_state": progress.state,
@@ -182,6 +183,34 @@ def _job(
             else None,
             **_paths(folder, job.id, last["id"]),
         )
+    if job.capacity_review and not progress.active:
+        receipt = None
+        if progress.attempts:
+            done = progress.attempts[-1]
+            path = (folder / "jobs" / job.id if engine else folder) / "attempts" / f"{done.id}.json"
+            receipt = checked(path, Receipt, done.checksum)
+        elif progress.reused:
+            origin = progress.reused
+            path = (
+                (engine.archive.root if engine else folder.parent)
+                / origin.run_id
+                / "attempts"
+                / (origin.attempt_id + ".json")
+            )
+            if path.is_file() and not path.is_symlink():
+                receipt = checked(path, Receipt)
+                if (
+                    receipt.active.id != origin.attempt_id
+                    or receipt.active.claim.job != origin.job_id
+                    or receipt.active.claim.plan != origin.run_id
+                ):
+                    raise IntegrityError("Wrong reused review receipt")
+        if receipt and "capacity_source" in receipt.result.measurements:
+            summary = receipt.result.measurements
+            row["capacity_review"].update(
+                outcome=summary["capacity_source"],
+                recheck_reason=summary.get("capacity_recheck_reason"),
+            )
     return row
 
 

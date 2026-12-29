@@ -264,6 +264,7 @@ def preview(
             "isolation_reason": job.isolation_reason,
             "llm_activity": job.sources.get("llm_activity"),
             "streams_per_job": job.requirements.streams,
+            **({"capacity_review": job.capacity_review.summary()} if job.capacity_review else {}),
         }
         if not origin:
             try:

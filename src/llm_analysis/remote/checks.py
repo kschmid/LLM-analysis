@@ -2,6 +2,7 @@
 
 import platform
 import subprocess
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -98,8 +99,14 @@ def client_error(
             path = Path(interface.tokenizer_file)
             if sample:
                 s = path.stat()
-                checksum = _sample_digest(
-                    path, (s.st_dev, s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns)
+                # Filesystem timestamps may have tick precision. Never cache two
+                # same-size writes from the same clock tick as one stable file.
+                checksum = (
+                    file_digest(path)
+                    if time.time_ns() - s.st_ctime_ns < 2_000_000_000
+                    else _sample_digest(
+                        path, (s.st_dev, s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns)
+                    )
                 )
             else:
                 checksum = file_digest(path)

@@ -59,6 +59,8 @@ Per-stream latency, first-token delay and decode rate retain their clocks. Clien
 
 For concurrent performance cases the client records monotonic send and finish offsets. For older data the two shortest durations must sum to more than the total group time to prove at least one common instant. Client overlap alone gives no information about simultaneous GPU execution. Capacity and numerical tests use their own instrumented evidence.
 
+For a [reviewed incremental build](measurements.md#reviewed-capacity-for-an-incremental-build), include the source archive alongside the candidate or use `--sources` with its parent. The comparison records whether that source could be verified. Only fresh observations enter the intersection. A server fingerprint change within an attempt excludes that attempt from qualification, including its timing and calibration samples. An explicit capacity rejection can invalidate a larger apparent success even when the rejection came from a numerical or performance probe.
+
 ## Script decisions
 
 | Code | Decision |

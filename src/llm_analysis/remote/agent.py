@@ -236,7 +236,11 @@ class Agent:
         entry = Selection(name=job.benchmark, tasks=[job.task], parallelism=job.parallelism)
         plan = Plan(measurements=[entry]) if launch.ordered else Plan(benchmarks=[entry])
         spec = resolve(
-            self.workspace, plan, launch.endpoint, effort=job.generation.reasoning_effort
+            replace(self.workspace, capacity_reviews={}),
+            plan,
+            launch.endpoint,
+            effort=job.generation.reasoning_effort,
+            dispatched_review=job.capacity_review,
         )
         expected = spec.jobs[0]
         protocol = spec.protocols[job.benchmark]

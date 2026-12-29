@@ -465,14 +465,23 @@ def test_replay_does_not_invent_missing_generation_controls(tmp_path):
     assert not result.complete and not api.seen
 
 
-def test_reject_inconsistent_prior_verification(tmp_path):
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "non_monotonic",
+        "unknown_length_capacity_rejection",
+        "server_fingerprint_changed",
+        "unverified_server_fingerprint",
+    ],
+)
+def test_reject_inconsistent_prior_verification(tmp_path, reason):
     first = load_workspace(configuration(tmp_path / "init")).profile("sample")
     evidence = {
         "run_id": "prior-run",
         "attempt_id": "prior-attempt",
         "observed_at": "2026-01-03",
         "deployment_sha256": digest(first.identity()),
-        "uncertainties": ["non_monotonic"],
+        "uncertainties": [reason],
     }
     api = SyntheticEndpoint()
     _, _, _, result = run_base(

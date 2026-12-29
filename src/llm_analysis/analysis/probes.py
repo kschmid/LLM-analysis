@@ -1,14 +1,16 @@
 """Read base observations by protocol and exact request identity, independent of endpoint access."""
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..base.capacity import Finding
 from ..base.checks import Case, residency
+from ..base.consistency import CapacityChecks, values
 from ..base.evidence import input_identity, observations
 from ..base.numerical import decode_samples
-from ..base.settings import BASE, VERSION
+from ..base.settings import BASE, VERSION, Retrieval
+from ..config import CAPACITY_CONFLICTS, SERVER_CONFLICTS, Point
 from ..files import IntegrityError, Invalid, digest, read_json
 from ..transport import Reply, number
 from .model import Json, Record
@@ -31,9 +33,14 @@ class Probe:
     fingerprints: tuple[str, ...]
     controls: tuple[Json, ...]
     decode_sources: tuple[str | None, ...]
-    unstable: bool
+    server_issue: str | None = None
+    capacity_issue: str | None = None
     capacity: Finding | None = None
     retrieved: bool = False
+
+    @property
+    def unstable(self) -> bool:
+        return bool(self.server_issue or self.capacity_issue)
 
     @property
     def scope(self) -> Json:
@@ -74,7 +81,11 @@ class Probe:
 
     @property
     def reason(self) -> str:
-        return "non_monotonic_capacity" if self.unstable else self.finding.reason
+        if self.server_issue:
+            return self.server_issue
+        if self.capacity_issue == "non_monotonic":
+            return "non_monotonic_capacity"
+        return self.capacity_issue or self.finding.reason
 
     def incompatible(self, other: "Probe") -> str | None:
         if self.attempt == other.attempt:
@@ -98,20 +109,14 @@ class Probe:
         return None
 
 
-def replies(path: Path, count: int) -> tuple[tuple[str, ...], tuple[str | None, ...]]:
+def replies(path: Path, count: int) -> tuple[tuple[str, ...], tuple[str | None, ...], bool]:
     fingerprints = set()
+    rejected = False
     sources = []
     for i in range(count):
         raw = read_json(path / f"response-{i}.json")
-        values = [
-            raw.get("fingerprint"),
-            *(packet.get("system_fingerprint") for packet in raw.get("raw", [])),
-        ]
-        for found in values:
-            if found is not None and not isinstance(found, str):
-                raise Invalid("Invalid server fingerprint")
-            if found:
-                fingerprints.add(found)
+        rejected |= raw.get("error") == "capacity_failure"
+        fingerprints.update(values(raw.get("fingerprint"), raw.get("raw", [])))
         source = None
         if raw.get("decode_tokens_per_second") is not None:
             reported = any(
@@ -120,7 +125,7 @@ def replies(path: Path, count: int) -> tuple[tuple[str, ...], tuple[str | None, 
             )
             source = "server" if reported else "client_stream"
         sources.append(source)
-    return tuple(sorted(fingerprints)), tuple(sources)
+    return tuple(sorted(fingerprints)), tuple(sources), rejected
 
 
 def argument_forms(raw: Json, calls: list[Json]) -> list[str]:
@@ -149,7 +154,9 @@ def argument_forms(raw: Json, calls: list[Json]) -> list[str]:
     return forms
 
 
-def read_probe(row: Json, case_path: Path, item: Selection, index: Json, system: Json) -> Probe:
+def read_probe(
+    row: Json, case_path: Path, item: Selection, index: Json, system: Json, checks: CapacityChecks
+) -> Probe:
     if row["schema_version"] != 1:
         raise Invalid("Unsupported measurement case schema")
     case = Case.model_validate(row["case"])
@@ -170,7 +177,15 @@ def read_probe(row: Json, case_path: Path, item: Selection, index: Json, system:
     deterministic = bool(requests) and all(
         body.get("temperature") == 0 or type(body.get("seed")) is int for body in requests
     )
-    fingerprints, sources = replies(case_path, count)
+    try:
+        fingerprints, sources, rejected = replies(case_path, count)
+    except Invalid:
+        fingerprints, sources, rejected = (), (None,) * count, False
+        finding = Finding(
+            verdict="inconclusive",
+            reason="unverified_server_fingerprint",
+            evidence=finding.evidence,
+        )
     if case.scenario == "decode" and finding.verdict == "confirmed":
         raw = read_json(case_path / "response-0.json")
         confirmed = decode_samples(requests[0], Reply(raw=raw["raw"]), None)
@@ -204,6 +219,12 @@ def read_probe(row: Json, case_path: Path, item: Selection, index: Json, system:
                 raise IntegrityError("Retrieval evidence does not establish the reported request")
         else:
             retrieved = bool(case.records)
+    checks.observe(
+        case,
+        finding,
+        explicit_rejection=rejected,
+        verified=capacity is not None and capacity.verdict == "confirmed",
+    )
     assert item.receipt
     return Probe(
         case=case,
@@ -248,11 +269,65 @@ def read_probe(row: Json, case_path: Path, item: Selection, index: Json, system:
             for body in requests
         ),
         decode_sources=sources,
-        unstable=(
-            "non_monotonic" in index["uncertainties"]
-            and case.family in {"capacity", "retrieval", "numerical", "performance"}
-        ),
     )
+
+
+def reviewed_capacity(
+    item: Selection, profile: Json, system: Json, index: Json, probes: list[Probe]
+) -> Json:
+    """Check that the marker describes the frozen plan without manufacturing any probes."""
+    from ..base.repeats import RepeatChecks
+
+    decision = item.job.capacity_review
+    marker = index.get("capacity_review")
+    points = index.get("inherited_points")
+    if not decision:
+        if marker is not None or points:
+            raise IntegrityError("Unexpected capacity inheritance")
+        return {}
+    if decision.target_sha256 != digest([system, profile, item.job.generation.model_dump()]):
+        raise IntegrityError("Review target does not match the saved request")
+    if (
+        not isinstance(marker, dict)
+        or not isinstance(points, list)
+        or any(marker.get(k) != v for k, v in decision.summary().items())
+        or marker.get("outcome") not in {"inherited", "direct_check"}
+        or bool(points) != (marker["outcome"] == "inherited")
+    ):
+        raise IntegrityError("Capacity decision differs from the resolved plan")
+    if points:
+        if (
+            not decision.proof
+            or points != system["operating_points"]
+            or index["verified_points"]
+            or index["uncertainties"]
+            or marker.get("recheck_reason")
+            or any(p.case.family == "capacity" for p in probes)
+        ):
+            raise IntegrityError("Inconsistent inherited capacity record")
+        checks = RepeatChecks()
+        for p in probes:
+            checks.observe(p.case, p.finding, p.details)
+            if (
+                p.case.family == "retrieval"
+                and {"parallelism": p.case.parallelism, "context": p.case.context} in points
+                and not p.verified
+            ):
+                raise IntegrityError("Unverified reservation in the repeated retrieval")
+        all_points = [Point.model_validate(s) for s in points]
+        expected = Retrieval.model_validate(profile["retrieval"]).selected(all_points)
+        if (
+            len({f for p in probes for f in p.fingerprints}) > 1
+            or not expected
+            or expected[0].context != all_points[0].context
+            or checks.complete(expected)
+        ):
+            raise IntegrityError("Insufficient repeat checks for inherited capacity")
+    return {
+        "capacity_review": marker,
+        "inherited_points": points,
+        **({"source_manifest_sha256": decision.proof.manifest_sha256} if decision.proof else {}),
+    }
 
 
 @dataclass
@@ -321,10 +396,51 @@ class Series:
             if not rows:
                 series.missing.append((selected, "empty_journal"))
                 continue
+            checks = CapacityChecks()
             probes = [
-                read_probe(row, path / f"case-{i:06d}", selected, index, system)
+                read_probe(row, path / f"case-{i:06d}", selected, index, system, checks)
                 for i, row in enumerate(rows)
             ]
+            server_issue = None
+            if len({f for p in probes for f in p.fingerprints}) > 1:
+                server_issue = "server_fingerprint_changed"
+            elif any(p.finding.reason == "unverified_server_fingerprint" for p in probes):
+                server_issue = "unverified_server_fingerprint"
+            recorded = set(index["uncertainties"])
+            server_issue = server_issue or next(
+                (s for s in SERVER_CONFLICTS if s in recorded), None
+            )
+            capacity_issue = checks.problem or next(
+                (s for s in CAPACITY_CONFLICTS if s in recorded), None
+            )
+            if server_issue or capacity_issue:
+                capabilities = series.record.capabilities[selected.evidence]
+                capabilities["verified_points"] = []
+                capabilities["uncertainties"] = sorted(
+                    set(capabilities.get("uncertainties") or [])
+                    | {v for v in (server_issue, capacity_issue) if v}
+                )
+                probes = [
+                    replace(
+                        p,
+                        server_issue=server_issue,
+                        capacity_issue=capacity_issue
+                        if p.case.family in {"capacity", "retrieval", "numerical", "performance"}
+                        else None,
+                    )
+                    for p in probes
+                ]
+            review = reviewed_capacity(selected, profile, system, index, probes)
+            if review:
+                marker = review["capacity_review"]
+                if marker.get("source"):
+                    marker["source_status"] = (
+                        "verified" if marker["source"] in source.dependencies else "unavailable"
+                    )
+                series.record.capabilities[selected.evidence].update(review)
+                series.record.definitions.setdefault("capacity_reviews", []).append(
+                    review["capacity_review"]
+                )
             recovered = set()
             keep = []
             for probe in reversed(probes):

@@ -603,6 +603,15 @@ class Archive:
                 continue
             if row["grade_validity"] not in ("valid", "not_applicable"):
                 continue
+            if row["benchmark"] == "base-analysis" and row["grade_validity"] == "not_applicable":
+                # Older releases could accept conflicting capacity or server evidence.
+                from .base.consistency import archived_problem
+
+                folder = self.folder(row["run_id"]) / "native" / row["job_id"] / row["attempt_id"]
+                if not read_json(folder / "index.json").get(
+                    "attempt_consistency_checked"
+                ) and archived_problem(folder):
+                    continue
             key = row["identity"], int(row["repetition"])
             old = index.get(key)
             if old is None or old.finished_at < row["finished_at"]:

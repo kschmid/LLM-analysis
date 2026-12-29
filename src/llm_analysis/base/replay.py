@@ -2,11 +2,12 @@
 
 from pathlib import Path
 
-from ..config import CapacityEvidence, EndpointProfile, Point
+from ..config import INVALID_CAPACITY, CapacityEvidence, EndpointProfile, Point
 from ..files import Invalid, digest, load_config, read_config, read_json, write_json
 from ..state import LivePlan, checked
 from ..storage import verify
 from .checks import Case
+from .consistency import archived_problem
 from .evidence import Journal, input_identity, observations
 from .settings import supported
 
@@ -35,7 +36,18 @@ async def replay(log: Journal, path: Path, effort: str | None) -> tuple[list[Poi
     before = observations(path)
     has_capacity = any(row["case"]["family"] == "capacity" for row in before)
     prior_valid = log.client.profile.prior_verified()
-    for i, record in enumerate(before):
+    schedule = list(enumerate(before))
+    if has_capacity:
+        # A late recheck can follow the very retrieval which prompted it. Keep
+        # the original request IDs when replaying the prerequisites first.
+        first_use = next(
+            (i for i, row in schedule if row["case"]["family"] not in ("capacity", "load")),
+            len(schedule),
+        )
+        schedule.sort(
+            key=lambda pair: pair[0] >= first_use and pair[1]["case"]["family"] != "capacity"
+        )
+    for i, record in schedule:
         case = Case.model_validate(record["case"])
         count = record["requests"]
         if (
@@ -119,7 +131,12 @@ def update_profile(
         raise Invalid("Endpoint declaration differs from the measured system")
     data = read_json(origin / "index.json")
     points = [Point.model_validate(p) for p in data["verified_points"]]
-    if not points or "non_monotonic" in data["uncertainties"]:
+    if (
+        not points
+        or INVALID_CAPACITY.intersection(data["uncertainties"])
+        or data.get("inherited_points")
+        or archived_problem(origin)
+    ):
         raise Invalid("No consistent new capacity observations")
     best = {
         p.parallelism: supported(

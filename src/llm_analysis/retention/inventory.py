@@ -101,6 +101,10 @@ class Inventory:
         elif active and spec.ordered:
             # Older A plans do not identify their source run or corpus in the plan.
             self.refs.legacy_measurements.append(spec.id)
+        for submitted in spec.jobs:
+            review = submitted.capacity_review
+            if review and review.proof:
+                self.refs.uses("run", review.proof.review.run_id).add(current)
         if spec.replay_run:
             self.refs.uses("run", spec.replay_run).add(current)
         for job in live.jobs.values():

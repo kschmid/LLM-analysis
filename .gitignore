@@ -83,3 +83,4 @@ dist/
 /.llm-analysis-*
 !/examples/init-set.yaml
 !/examples/policies/benchmark.yaml
+!/examples/capacity-review.yaml

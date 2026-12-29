@@ -386,6 +386,8 @@ async def _submit(args: argparse.Namespace, config: Path) -> int:
                 job.get("eligible_workers", job["source_run_id"]),
                 job.get("incremental", ""),
             )
+            if review := job.get("capacity_review"):
+                print("  Capacity", review["mode"], review["reason"])
             if job.get("isolation_reason") and job["action"] == "run":
                 print(f"  Exclusive endpoint, one job ({job['isolation_reason']})")
             if job.get("reason"):

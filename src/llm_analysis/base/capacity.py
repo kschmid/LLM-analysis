@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from ..config import Point, Schema, Text
+from ..config import INVALID_CAPACITY, Point, Schema, Text
 from .settings import Search, supported
 
 Verdict = Literal["confirmed", "capacity_failure", "transient", "inconclusive", "unsupported"]
@@ -32,7 +32,7 @@ class Discovery(Schema):
 
     @property
     def maxima(self) -> list[Point]:
-        if "non_monotonic" in self.uncertainties:
+        if INVALID_CAPACITY.intersection(self.uncertainties):
             return []
         best: dict[int, Point] = {}
         for point in self.confirmed:

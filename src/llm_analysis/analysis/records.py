@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..config import Storage
-from ..files import IntegrityError, Invalid, file_digest
+from ..files import IntegrityError, Invalid, digest, file_digest, read_json
 from ..monitoring import instant
 from ..planning import Job, Resolved
 from ..state import LivePlan, Progress, Receipt, checked
@@ -188,6 +188,59 @@ class Reader:
                     raise IntegrityError("Source archive has a different ID")
         return found
 
+    def _capacity_source(self, job: Job, near: Path, dependencies: dict[str, str]) -> None:
+        decision = job.capacity_review
+        if not decision or not decision.proof:
+            return
+        proof = decision.proof
+        pointer = proof.review
+        source = self.by_id(pointer.run_id, near)
+        if source is None:
+            return  # Keep the new observations and label the unverified dependency.
+        if (
+            source.checksum != proof.manifest_sha256
+            or source.manifest.status != "completed"
+            or digest(source.spec.system) != digest(proof.system)
+        ):
+            raise IntegrityError("Capacity source differs from the frozen review")
+        for prior in source.spec.jobs:
+            progress = source.status.jobs[prior.id]
+            if not progress.attempts or progress.attempts[-1].id != pointer.attempt_id:
+                continue
+            if (
+                prior.benchmark != "base-analysis"
+                or progress.reused
+                or progress.state != "completed"
+                or source.history(prior)[-1].result.grade_validity != "not_applicable"
+                or prior.generation != job.generation
+            ):
+                raise IntegrityError("Expected a complete original capacity measurement")
+            baseline = f"native/{prior.id}/{pointer.attempt_id}/"
+            index = read_json(source.folder / baseline / "index.json")
+            if (
+                index.get("inherited_points")
+                or index.get("uncertainties")
+                or index.get("observed_at") != proof.observed_at
+            ):
+                raise IntegrityError("Invalid capacity source record")
+            for point in proof.observations:
+                key = baseline + point.case + "/observation.json"
+                if source.manifest.files.get(key) != point.observation_sha256:
+                    raise IntegrityError("Capacity observation checksum differs")
+                row = read_json(source.folder / key)
+                if (
+                    row["case"]["family"] != "capacity"
+                    or row["finding"]["verdict"] != "confirmed"
+                    or any(
+                        row["case"].get(k) != v
+                        for k, v in point.model_dump(exclude={"case", "observation_sha256"}).items()
+                    )
+                ):
+                    raise IntegrityError("Mismatched original capacity point")
+            dependencies[pointer.run_id] = source.checksum
+            return
+        raise IntegrityError("Original capacity attempt is absent")
+
     def measurement(self, location: Path) -> Measurement:
         if location.is_dir():
             run = self.open(location)
@@ -245,6 +298,7 @@ class Reader:
                 ):
                     raise IntegrityError("Unverified reuse decision")
                 selected = Selection(job, progress, original, prior, history)
+            self._capacity_source(job, (selected.source or run).folder.parent, dependencies)
             if selected.receipt:
                 identity = selected.receipt.active.id
                 if identity in seen:

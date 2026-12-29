@@ -207,6 +207,11 @@ class Interface(Schema):
         return self
 
 
+CAPACITY_CONFLICTS = ("non_monotonic", "unknown_length_capacity_rejection")
+SERVER_CONFLICTS = ("server_fingerprint_changed", "unverified_server_fingerprint")
+INVALID_CAPACITY = frozenset(CAPACITY_CONFLICTS + SERVER_CONFLICTS)
+
+
 class CapacityEvidence(Schema):
     run_id: Name
     attempt_id: Name
@@ -245,7 +250,7 @@ class EndpointProfile(Versioned):
         evidence = self.capacity_evidence
         return bool(
             evidence
-            and "non_monotonic" not in evidence.uncertainties
+            and INVALID_CAPACITY.isdisjoint(evidence.uncertainties)
             and evidence.deployment_sha256 == digest(self.identity())
         )
 

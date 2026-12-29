@@ -50,9 +50,40 @@ The default configuration probes declared boundaries within the intersection wit
 
 Retrieval shares the capacity probe when selected. A wrong code is a retrieval error and can coexist with a confirmed capacity. The standard [original corpus](../src/llm_analysis/base/corpus.json) covers prose, code, structured data, mathematics, multilingual text and tools. Add deterministic variants with `additional_documents` and `seed`. The reusable content-addressed copy lives under the configured dataset store, with the exact source and requests in the attempt.
 
-The length grid starts at 2,048, doubles and includes the usable end. Five retrieval records per document are centered in equal-width intervals. Numerical probes use offsets −1, 0 and +1 and retain the best 50 tokens and the residual mass by default. The concurrent checks include unequal lengths, gaps and peer departures with isolated controls. Test data never establishes that a particular production engine implements these extensions.
+The length grid starts at 2,048, doubles and includes the usable end. Five retrieval records per document are centered in equal-width intervals. By default the sweep covers all measured operating points. Optionally set `retrieval.sweep_parallelism` to an increasing list of declared stream counts to limit the sweep. Direct capacity discovery still checks every boundary and combines retrieval with each boundary where space permits. Numerical probes use offsets −1, 0 and +1 and retain the best 50 tokens and the residual mass by default. The concurrent checks include unequal lengths, gaps and peer departures with isolated controls. Test data never establishes that a particular production engine implements these extensions.
 
 Performance is opt-in. Add `performance` after `capacity`. The default concurrency sweep uses powers of two and the maximum. Use `performance.lengths` for requested content lengths. An empty list selects the first and last supported length. Results distinguish cold and warm cache evidence, per-stream and aggregate throughput, latency, vision with mixed arrivals, and retrieval time. The runtime cannot infer hidden counters. Missing evidence remains visible.
+
+## Reviewed capacity for an incremental build
+
+Use direct measurement by default. For a bounded compute-only change, the coordinator can record a separate decision to inherit the last directly measured limits. The operator reviews all changes from that exact build, including any intermediate versions. The engine team remains responsible for compiler diagnostics, kernel correctness and startup evidence.
+
+1. Choose a completed A archive and its original successful attempt. Keep the whole directory available. Every requested operating point must have a direct capacity observation with evidence of length, output reservation and concurrent residency where applicable. A profile export or another inheritance decision cannot supply this evidence.
+2. Save an [engineering review](../examples/capacity-review.yaml) under `local/`. Replace all example fields, including the source run and attempt IDs, review timestamp with UTC offset, reviewer, target build, measured values and checksums. Supply the actual SHA-256 digests of the reviewed change set, correctness evidence, compiler reports and startup records. Keep the underlying files in the engineering archive. The scheduler checks the typed statement and the original measurement. It trusts the operator's attestations about those external reports.
+3. Identify the candidate in a separate private endpoint profile. Supply `deployment.hardware` on both systems. Only `engine_version` and the `build` and `kernel_revision` serving settings can change. Preserve the measured split between input, framing and reserved output. If a build or kernel ID is present, name the full target value in the review. Hostname, port and credentials can move. Keep all other declarations and generation settings identical.
+4. Use a fresh measurement profile with `categories: [load, capacity, retrieval, functional, numerical, performance]`. Include concurrent numerical layouts and enable residency and decode instrumentation. Add this binding to the coordinator installation, replacing `sample` with the candidate endpoint ID. Paths resolve from that installation.
+
+```yaml
+capacity_reviews:
+  sample:
+    archive: ../base-run/archive/PLAN_ID
+    review: candidate-review.yaml
+```
+
+```sh
+llm-analysis validate capacity-review local/candidate-review.yaml
+llm-analysis --root state --config local/installation.yaml submit examples/base-plan.yaml --endpoint sample --json
+```
+
+Validation checks the document format. Inspect `jobs[].capacity_review` in the preview. `conditional` permits skipping discovery for exactly this candidate. `recheck` means full boundary discovery will run, with a reason. Missing or changed evidence, an unconfirmed condition, compiler spills, changed local or workspace memory, or insufficient headroom require a recheck. The memory floor is a deployment decision recorded in MiB. Keep `capacity` enabled so fallback remains possible. Restart the scheduler after updating local files. Exact replay uses its own installation.
+
+Apply the same command with `--apply --wait`. Use `--rerun` for a fresh observation of an already tested candidate. The original decision and evidence checksums become part of the plan. Before dispatch, an altered or missing source blocks that plan. The blocked plan retains the endpoint. Cancel it before submitting a fresh plan for a full check. Remote workers validate their own configuration against the coordinator’s decision. No files from the engine repository are distributed.
+
+The runner repeats the long retrieval sweep, concurrent numerical validation and performance workloads. It also runs the other selected checks. If a repeat raises doubt, the runner rechecks the full boundaries. A wrong retrieval answer remains a wrong answer even when a new capacity probe succeeds. The default combined capacity and retrieval checks already share requests. Skipping discovery can therefore leave the request count unchanged.
+
+For a shorter reviewed sweep on a profile with one long stream and four shorter ones, use `retrieval: {sweep_parallelism: [1]}` in the measurement profile. A reviewed sweep must include a point at the longest context. Concurrent numerical and performance checks still run. The four-stream capacity has no fresh observation in this example. A policy requiring every measured baseline point will report the gap. Use the default sweep for full qualification.
+
+Inspect `capacity_review.outcome` and `recheck_reason` in the completed job status, the attempt’s `index.json` or query results. A change of server fingerprint makes all results of the affected attempt inconclusive. An explicit capacity rejection from any workload contradicts a confirmed point at the same or higher context and concurrency. The runner also withholds capacity verification if the rejected length is unknown. The offline reader and profile exporter repeat these checks on older archives. `inherited` leaves `verified_points` empty. `direct_check` records only the capacity points actually confirmed by a fresh check. Neither the comparator nor profile export gives credit for inherited points. A new retrieval with verified length, output and residency can supply a real observation in its own right. For offline review, put the original run in the same archive store or pass its parent with `--sources`. The reader verifies its manifest and case checksums. Missing source evidence stays visible as `source_status: unavailable` alongside the new observations. Review comparisons and evaluate a policy separately. If that analysis raises doubts, remove the binding and submit a fresh full run. There is no automatic acceptance or GPQA submission.
 
 ## Evidence, replay and updated profiles
 

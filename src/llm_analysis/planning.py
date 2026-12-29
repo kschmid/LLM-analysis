@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from pydantic import Field, TypeAdapter
 
+from .base.review import CapacityDecision, validate_decision
 from .base.settings import BASE
 from .config import (
     Component,
@@ -118,6 +119,7 @@ class Job(Versioned):
     requirements: Requirements
     identity: SHA
     calibration_key: SHA
+    capacity_review: CapacityDecision | None = Field(default=None, exclude_if=lambda s: s is None)
     generation: Generation
     sources: dict[str, Name]
     retry_allowed: bool
@@ -299,6 +301,7 @@ def resolve(
     *,
     rerun: bool = False,
     effort: str | None = None,
+    dispatched_review: CapacityDecision | None = None,
 ) -> Resolved:
     profile = workspace.profile(endpoint_id)
     system = profile.identity()
@@ -333,14 +336,33 @@ def resolve(
         generation, source = _generation(
             profile, bm, effort, selection.reasoning_effort, workspace.reasoning_effort
         )
+        if name == BASE and workspace.measurements and not workspace.replay:
+            requested_sweep = workspace.measurements.retrieval.sweep_parallelism
+            if (
+                requested_sweep
+                and "retrieval" in workspace.measurements.categories
+                and set(requested_sweep) - {pt.parallelism for pt in profile.points()}
+            ):
+                raise Invalid("Choose retrieval sweep counts from the effective operating points")
         if name == BASE and profile.interface:
             if not profile.interface.send_seed:
                 generation.seed = None
             if not profile.interface.send_temperature:
                 generation.temperature = None
+        decision = dispatched_review
+        if decision:
+            if name != BASE or not workspace.measurements or workspace.replay:
+                raise Invalid("Capacity review requires fresh base measurements")
+            validate_decision(decision, profile, workspace.measurements, generation)
+        elif name == BASE and workspace.measurements and endpoint_id in workspace.capacity_reviews:
+            decision = workspace.capacity_reviews[endpoint_id].decision(
+                profile, workspace.measurements, generation
+            )
         # Match the effective generation settings, regardless of which layer provided them.
         settings = protocol.model_dump()
         settings["definition"]["generation"] = generation.model_dump()
+        if decision:
+            settings["capacity_review"] = digest(decision.model_dump())
         if (
             name == BASE
             and workspace.measurements
@@ -463,6 +485,7 @@ def resolve(
                         requirements=req,
                         identity=identity,
                         calibration_key=calibration,
+                        capacity_review=decision,
                         generation=generation,
                         retry_allowed=bm.retries_allowed,
                         sources={

@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from ..config import Count, Name, Positive, Schema, Versioned
+from ..config import Count, Name, Point, Positive, Schema, Versioned
 from ..config import boundaries as boundaries
 from ..config import supported as supported
 
@@ -23,8 +23,18 @@ class Search(Schema):
 
 
 class Retrieval(Schema):
+    sweep_parallelism: list[Positive] | None = Field(
+        default=None, min_length=1, exclude_if=lambda s: s is None
+    )
     records: Positive = 5
     positions: list[Annotated[float, Field(gt=0, lt=1)]] | None = None
+
+    def selected(self, points: list[Point]) -> list[Point]:
+        return [
+            p
+            for p in points
+            if self.sweep_parallelism is None or p.parallelism in self.sweep_parallelism
+        ]
 
     @property
     def fractions(self) -> list[float]:
@@ -32,6 +42,11 @@ class Retrieval(Schema):
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
+        if (
+            self.sweep_parallelism is not None
+            and sorted(set(self.sweep_parallelism)) != self.sweep_parallelism
+        ):
+            raise ValueError("use distinct increasing stream counts for retrieval sweeps")
         if self.positions is not None and (
             len(self.positions) != self.records or sorted(set(self.positions)) != self.positions
         ):

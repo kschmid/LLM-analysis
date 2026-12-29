@@ -203,9 +203,11 @@ def base_rows(m: Measurement) -> list[Row]:
         assert sel.path
         if probe.attempt not in profiles:
             profile = read_json(sel.path / "measurement.json")
+            review = series.record.capabilities[sel.evidence].get("capacity_review")
             profiles[probe.attempt] = {
                 **fields(m, sel),
                 **flatten(profile, "profile"),
+                **(flatten(review, "capacity_review") if review else {}),
                 "profile_sha256": digest(profile),
                 "corpus_sha256": digest(read_json(sel.path / "corpus.json")),
             }
@@ -241,7 +243,10 @@ def base_rows(m: Measurement) -> list[Row]:
             "deterministic": probe.frozen,
             "verdict": probe.finding.verdict,
             "omitted": skip,
-            "non_monotonic": probe.unstable,
+            "non_monotonic": probe.capacity_issue == "non_monotonic",
+            **(
+                {"mixed_server": True} if probe.server_issue == "server_fingerprint_changed" else {}
+            ),
         }
         usable = probe.ok and skip is None
         name = probe.finding.evidence

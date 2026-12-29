@@ -70,6 +70,24 @@ def sources(page: Page, pair: Comparison) -> None:
             if key == pair.performance_reference_id
             else "Calibration"
         )
+        labels = {"inherited": "Capacity inherited", "direct_check": "Direct capacity check"}
+        reviews = record.definitions.get("capacity_reviews")
+        modes = (
+            {
+                labels[r["outcome"]]
+                for r in reviews
+                if isinstance(r, dict)
+                and isinstance(r.get("outcome"), str)
+                and r["outcome"] in labels
+            }
+            if isinstance(reviews, list)
+            else set()
+        )
+        if isinstance(reviews, list) and any(
+            isinstance(r, dict) and r.get("source_status") == "unavailable" for r in reviews
+        ):
+            modes.add("Original evidence unavailable")
+        caption = " · ".join([compact(key), *sorted(modes)])
         deployment = record.system.get("deployment") or {}
         engine = " ".join(
             str(deployment[k])
@@ -79,7 +97,7 @@ def sources(page: Page, pair: Comparison) -> None:
         entries.append(
             Entry(
                 [
-                    headline(role, compact(key)),
+                    headline(role, caption),
                     esc(text(record.system.get("model"))),
                     headline(engine or "Unavailable", text(deployment.get("quantization"))),
                     esc(text(record.observed_at)),

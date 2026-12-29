@@ -8,6 +8,7 @@ from typing import TypeVar
 from pydantic import Field, field_validator
 
 from .base.corpus import Corpus, generate
+from .base.review import EngineeringReview, PreparedReview, ReviewSource
 from .base.settings import BASE, VERSION, MeasurementProfile
 from .bench.bindings import prepared, suite
 from .bench.models import Binding, Locked, Recipe
@@ -66,6 +67,7 @@ class Remote(Schema):
 
 class Installation(Versioned):
     inventory: Text
+    capacity_reviews: dict[Name, ReviewSource] = Field(default_factory=dict)
     endpoints: list[Text] = Field(min_length=1)
     definitions: list[Text] = Field(default_factory=list)
     measurements: Text | None = None
@@ -98,6 +100,7 @@ class Workspace:
     remotes: dict[str, Remote] = field(default_factory=dict)
     replay_run: str | None = None
     corpus_digest: str | None = None
+    capacity_reviews: dict[str, PreparedReview] = field(default_factory=dict)
 
     def profile(self, name: str) -> EndpointProfile:
         if name not in self.endpoints:
@@ -221,6 +224,18 @@ def load_workspace(path: Path) -> Workspace:
         definitions[key] = recipe.definition
         suites[key] = suite(saved)
         environments.benchmarks[key] = recipe.environment
+    reviews = {}
+    if config.capacity_reviews:
+        if config.replay or not measurements or "capacity" not in measurements.categories:
+            raise Invalid(
+                "Capacity reviews require a fresh A protocol with capacity checks enabled"
+            )
+        if set(config.capacity_reviews) - profiles.keys():
+            raise Invalid("Unknown endpoint for capacity review")
+        reviews = {
+            name: PreparedReview.load(root, binding, profiles[name], measurements)
+            for name, binding in config.capacity_reviews.items()
+        }
     replay_run = None
     if config.replay and not measurements:
         raise Invalid("A replay requires a measurement profile")
@@ -329,6 +344,7 @@ def load_workspace(path: Path) -> Workspace:
         config.remotes,
         replay_run,
         digest(corpus.model_dump()) if measurements else None,
+        reviews,
     )
 
 
@@ -338,6 +354,7 @@ SCHEMAS: dict[str, type[Schema]] = {
     "recipe": Recipe,
     "prepared": Locked,
     "measurement-profile": MeasurementProfile,
+    "capacity-review": EngineeringReview,
     "endpoint": EndpointProfile,
     "inventory": Inventory,
     "resources": Resources,

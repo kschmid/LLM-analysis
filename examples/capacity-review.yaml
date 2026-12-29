@@ -1,0 +1,39 @@
+# Fictional evidence. Replace all identifiers, checksums and resource values.
+run_id: plan-reference
+attempt_id: attempt-reference
+target: {engine_version: "1.1", build: "build-2", kernel_revision: "kernel-2"}
+reviewer: build-reviewer
+reviewed_at: "2026-01-02T12:00:00Z"
+complete_diff_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+correctness_sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+compute_only: true
+unchanged:
+  - device_placement
+  - runtime
+  - model_residency
+  - vision_residency
+  - slot_limits
+  - kv_layout
+  - attention
+  - context_management
+  - scheduling
+  - allocations
+  - workspace
+startup_verified: true
+required_free_mib: 1024
+reference:
+  compiler_report_sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  startup_record_sha256: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  spill_load_bytes: 0
+  spill_store_bytes: 0
+  local_bytes: 16
+  workspace_bytes: 1048576
+  minimum_free_mib: 2048
+candidate:
+  compiler_report_sha256: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  startup_record_sha256: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  spill_load_bytes: 0
+  spill_store_bytes: 0
+  local_bytes: 16
+  workspace_bytes: 1048576
+  minimum_free_mib: 2040
