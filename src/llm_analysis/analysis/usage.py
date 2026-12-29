@@ -35,7 +35,7 @@ def estimate(rate: Prices, attempt: Attempt) -> Fraction | None:
     return charge / 1_000_000
 
 
-def operational(jobs: list[UnitResult], prices: Prices | None) -> Json:
+def operational(jobs: list[UnitResult], prices: Prices | None, *, binary: bool) -> Json:
     """Compare final graded work. Keep retries and incomplete consumption separately."""
     final = [job.final for job in jobs if job.final]
     retries = [attempt for job in jobs for attempt in job.attempts[:-1]]
@@ -80,7 +80,7 @@ def operational(jobs: list[UnitResult], prices: Prices | None) -> Json:
             cost = sum((a for a in amounts if a is not None), Fraction())
             value = float(cost)
             exact = {"numerator": cost.numerator, "denominator": cost.denominator}
-            if not all(i.status in BINARY for i in records):
+            if not binary or not all(i.status in BINARY for i in records):
                 reason = "requires_complete_binary_outcomes"
             elif not solved:
                 reason = "no_solved_items"

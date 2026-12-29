@@ -124,7 +124,8 @@ def _job(
         ref = progress.reused
         parent = engine.archive.root if engine else folder.parent
         row.update(
-            phase="reused",
+            phase="review" if ref.reassessment else "reused",
+            **({"reassessment": ref.reassessment} if ref.reassessment else {}),
             source_job_id=ref.job_id,
             source_attempt_id=ref.attempt_id,
             **_paths(parent / ref.run_id, ref.job_id, ref.attempt_id),
@@ -214,12 +215,15 @@ def _job(
     return row
 
 
-def _incidents(live: LivePlan, snapshot: Snapshot, target: str | None = None) -> list[dict]:
+def _incidents(
+    live: LivePlan, snapshot: Snapshot, spec: Resolved, target: str | None = None
+) -> list[dict]:
     incidents = []
     successes = sorted(
         (p.attempts[-1].finished_at, p.attempts[-1].id)
-        for p in live.jobs.values()
-        if p.state == "completed" and p.attempts
+        for job in spec.jobs
+        if spec.uses_endpoint(job)
+        if (p := live.jobs[job.id]).state == "completed" and p.attempts
     )
     for job_id, progress in live.jobs.items():
         if target and target != job_id:
@@ -313,7 +317,7 @@ def _plan(
             live.blocked or any(row["action_required"] for row in blocked_jobs)
         ),
         "retries": sum(a.retry for p in live.jobs.values() for a in p.attempts),
-        "incidents": _incidents(live, snapshot),
+        "incidents": _incidents(live, snapshot, spec),
         "by_repetition": list(groups.values()),
         "eta": engine.durations.estimate(spec, live, stamp)
         if engine
@@ -438,7 +442,7 @@ def status(engine: Scheduler, target: str | None = None) -> dict[str, Any]:
             return {
                 **data,
                 "plan_id": live.id,
-                "incidents": _incidents(live, engine.snapshot, target),
+                "incidents": _incidents(live, engine.snapshot, engine.specs[live.id], target),
                 "endpoint_id": live.endpoint_id,
                 "telemetry": engine.monitors.report(live.endpoint_id, stamp),
                 "workers": _workers(engine, stamp),
@@ -494,7 +498,9 @@ def archived_status(archive: Archive, target: str) -> dict[str, Any]:
                 **data,
                 "plan_id": completed.id,
                 "endpoint_id": completed.endpoint_id,
-                "incidents": _incidents(completed, Snapshot(incidents=archive.incidents()), target),
+                "incidents": _incidents(
+                    completed, Snapshot(incidents=archive.incidents()), spec, target
+                ),
                 **_job(job, completed.jobs[target], stamp, folder, None),
             }
     if unreadable:

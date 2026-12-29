@@ -21,6 +21,7 @@ FINISHED = frozenset({"completed", "cancelled", "incomplete"})
 
 
 class Reuse(Schema):
+    reassessment: dict[Text, Name] = Field(default_factory=dict, exclude_if=lambda d: not d)
     identity: SHA | None = None
     run_id: Name
     job_id: Name
@@ -86,6 +87,28 @@ class Receipt(Versioned):
             raise ValueError("Invalid worker execution interval")
         return self
 
+    def recheck(self, native: Path) -> dict[str, str]:
+        """Retain the original receipt and record any adverse reassessment separately."""
+        if "initialization.json" not in self.files or "index.json" not in self.files:
+            return {}
+        from .bench.termination import legacy_faults
+
+        return {str(k): v for k, v in legacy_faults(native, self.result.score).items()}
+
+    def reviewed(self, rejected: dict[str, str]) -> "Receipt":
+        if not rejected or not self.result.complete:
+            return self
+        updated = self.result.model_copy(
+            update={
+                "grade_validity": "under_review",
+                "score": None,
+                "category": "unknown",
+                "reason": sorted(rejected.values())[0],
+                "retryable": False,
+            }
+        )
+        return self.model_copy(update={"result": updated})
+
 
 class ReceiptEnvelope(Receipt):
     """JSON wire format since 0.1.2. The digest covers all fields except itself."""
@@ -94,6 +117,7 @@ class ReceiptEnvelope(Receipt):
 
 
 class Completed(Schema):
+    reassessment: dict[Text, Name] = Field(default_factory=dict, exclude_if=lambda d: not d)
     staged_bytes: Count | None = Field(default=None, exclude_if=lambda n: n is None)
     grade_validity: Name | None = Field(default=None, exclude_if=lambda s: s is None)
     reason: Name | None = Field(default=None, exclude_if=lambda s: s is None)
@@ -109,6 +133,7 @@ class Completed(Schema):
     retry: bool = False
 
     def verify_summary(self, receipt: Receipt) -> None:
+        receipt = receipt.reviewed(self.reassessment)
         if self.category != receipt.result.category or self.finished_at != receipt.finished_at:
             raise IntegrityError("Stored attempt conflicts with its receipt")
         if self.grade_validity is not None and (
@@ -174,6 +199,7 @@ class LivePlan(Versioned):
 
 
 class Snapshot(Versioned):
+    grade_policy_checked: bool = Field(default=False, exclude_if=lambda ready: not ready)
     incidents: dict[Name, Incident] = Field(default_factory=dict)
     latest_success: dict[Name, Resolution] = Field(default_factory=dict)
     plans: dict[Name, LivePlan] = Field(default_factory=dict)
@@ -204,7 +230,7 @@ def checked(
 
 def evidence_files(directory: Path) -> dict[str, str]:
     result = {}
-    if directory.is_symlink() or not directory.is_dir():
+    if not stat.S_ISDIR(directory.lstat().st_mode):
         raise IntegrityError(f"Invalid evidence directory: {directory}")
     # Recursive globbing may silently skip unreadable subdirectories.
     pending = [directory]
@@ -298,7 +324,7 @@ class StateStore:
             started_at=now(),
         )
 
-    def load_plan(self, live: LivePlan) -> Resolved:
+    def load_plan(self, live: LivePlan, *, reassess: bool = False) -> Resolved:
         folder = self.plans / live.id
         spec = checked(folder / "plan.json", Resolved, live.spec_sha256)
         if (
@@ -318,7 +344,19 @@ class StateStore:
                 if claim.job != job.id or claim.plan != spec.id:
                     raise IntegrityError("Job reservation belongs to a different attempt")
             for ref in progress.attempts:
-                ref.verify_summary(self.load_receipt(live.id, job.id, ref.id, ref.checksum))
+                receipt = self.load_receipt(live.id, job.id, ref.id, ref.checksum)
+                ref.verify_summary(receipt)
+                if reassess and not ref.reassessment:
+                    changes = receipt.recheck(self.native(receipt.active))
+                    if changes:
+                        ref.reassessment = changes
+                        result = receipt.reviewed(changes).result
+                        ref.category = result.category
+                        ref.grade_validity = result.grade_validity
+                        ref.reason = result.reason
+                        ref.worker = receipt.active.claim.worker
+                        ref.started_at = receipt.started_at
+                        ref.stop_requested = receipt.active.stop
         return spec
 
     def native(self, active: Active) -> Path:

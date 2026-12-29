@@ -7,7 +7,7 @@ from typing import Literal, get_args
 from ..files import IntegrityError, digest
 from ..item_evidence import BINARY, GRADED, Item, Status
 from ..protocols import Prices, Report
-from ..roster import Roster
+from ..roster import Roster, in_scale
 from .model import Json
 from .outcomes import Counts, TrialSet, UnitResult
 from .statistics import Statistics, describe
@@ -50,7 +50,10 @@ def secondary(inventory: Roster, jobs: list[UnitResult], items: list[Item]) -> J
         measured = [
             job.aggregation["steps"]
             for job in jobs
-            if job.native_score is not None and "steps" in job.aggregation
+            if job.native_score is not None
+            and job.final
+            and job.final.validity == "valid"
+            and "steps" in job.aggregation
         ]
         if measured:
             data.update(mean_steps=mean(measured), graded_episodes=len(measured))
@@ -74,6 +77,14 @@ def native(jobs: list[UnitResult], inventory: Roster) -> tuple[float | None, str
         return None, "unavailable_aggregation"
     if not jobs or any(job.native_score is None for job in jobs):
         return None, "missing_native_aggregate"
+    # Items from multiple interrupted tries do not validate any one native report.
+    if any(
+        job.final is None
+        or job.final.validity != "valid"
+        or any(item.selection != "complete" for item in job.items)
+        for job in jobs
+    ):
+        return None, "unverified_native_aggregate"
     scores = [j.native_score for j in jobs if j.native_score is not None]
     for j in jobs:
         agg = j.aggregation
@@ -95,11 +106,7 @@ def native(jobs: list[UnitResult], inventory: Roster) -> tuple[float | None, str
             or j.items[0].score != j.native_score
         ):
             raise IntegrityError("Inconsistent verifier reward")
-    if inventory.provider == "harbor" and any(
-        (inventory.scale == "binary" and x not in (0, 1))
-        or (inventory.scale == "fraction" and not 0 <= x <= 1)
-        for x in scores
-    ):
+    if inventory.provider == "harbor" and any(not in_scale(inventory.scale, x) for x in scores):
         return None, "reward_scale_mismatch"
     if inventory.provider == "harbor" and inventory.aggregation == "native_only":
         # The trial reward is not the result of an arbitrary dataset-wide scorer.
@@ -206,7 +213,7 @@ def tally(inventory: Roster, jobs: list[UnitResult], prices: Prices | None = Non
             "unknown_units": missing_sizes,
             "missing_tasks": missing,
             "secondary": extra,
-            "operations": operational(jobs, prices),
+            "operations": operational(jobs, prices, binary=inventory.scale == "binary"),
         }
     )
 

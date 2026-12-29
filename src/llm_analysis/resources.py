@@ -149,6 +149,47 @@ def _prior(history: Calibration, job: Job, key: str) -> History:
     return old
 
 
+class Sizing(Schema):
+    review_id: Name | None = Field(default=None, exclude_if=lambda s: s is None)
+    phase: Name
+    component: Name
+    metric: Metric
+    source: Literal["limit", "fallback", "calibrated", "minimum", "reviewed"]
+    count: Count
+    peak: Quantity | None
+    reserved: Quantity
+
+
+def rebuild_sizing(
+    history: Calibration,
+    events: Iterable[tuple[Job, list[Sizing], list[Observation], bool]],
+) -> None:
+    """Replay one affected key after a change in grade validity. Preserve pressure holds."""
+    working: Calibration = {}
+    keys: set[str] = set()
+    for job, decisions, observations, valid in events:
+        for phase, parts in job.requirements.phases.items():
+            for component in parts:
+                for metric in METRICS:
+                    key = _key(job, phase, component.id, metric)
+                    if key not in keys:
+                        # A pressure event can predate the retained evidence.
+                        # Only claims stamped with that hold can revalidate it.
+                        keys.add(key)
+                        previous = history.get(key)
+                        if previous and previous.review_id:
+                            working[key] = History(review_id=previous.review_id)
+        learn(working, job, observations, valid=valid, decisions=decisions, prior_holds=history)
+    for key in keys:
+        previous = history.pop(key, None)
+        updated = working.get(key)
+        if previous and previous.review_id and (not updated or not updated.review_id):
+            # The pressure event itself can predate the retained evidence.
+            history[key] = History(review_id=previous.review_id)
+        elif updated:
+            history[key] = updated
+
+
 def learn(
     history: Calibration,
     job: Job,
@@ -156,8 +197,15 @@ def learn(
     *,
     valid: bool,
     policy: Resources | None = None,
+    prior_holds: Calibration | None = None,
+    decisions: list[Sizing] | None = None,
 ) -> None:
     """Apply at most one observation per attempt, phase, component and metric."""
+    stamps = {
+        _key(job, row.phase, row.component, row.metric): row.review_id
+        for row in decisions or ()
+        if row.review_id
+    }
     peaks: dict[str, float] = {}
     impaired: set[str] = set()
     unbounded: set[str] = set()
@@ -208,16 +256,21 @@ def learn(
             history[k] = History(review_id=old.review_id)
     for k in impaired:
         if k in unbounded:
-            history[k] = History(review_id=new_id("pressure"))
+            hold = prior_holds.get(k) if prior_holds else None
+            history[k] = History(review_id=(hold.review_id if hold else None) or new_id("pressure"))
         else:
             history.pop(k, None)
     for k, value in peaks.items():
         if k not in impaired and k not in sparse:
             previous = _prior(history, job, k)
-            if previous.review_id and (
-                policy is None or previous.review_id not in policy.reviewed_estimates
-            ):
-                continue
+            if previous.review_id:
+                # A plan can pause and receive approval after submission.
+                # A concurrent job dispatched before a new hold cannot clear it.
+                if decisions is not None:
+                    if stamps.get(k) != previous.review_id:
+                        continue
+                elif policy is None or previous.review_id not in policy.reviewed_estimates:
+                    continue
             history[k] = History(
                 count=previous.count + 1,
                 interval_basis=native,
@@ -248,17 +301,6 @@ def size(policy: Resources, component: Component, metric: Metric, history: Histo
     else:
         raise Invalid(f"No fallback for {component.kind}.{metric}")
     return max(amount, floor)
-
-
-class Sizing(Schema):
-    review_id: Name | None = Field(default=None, exclude_if=lambda s: s is None)
-    phase: Name
-    component: Name
-    metric: Metric
-    source: Literal["limit", "fallback", "calibrated", "minimum", "reviewed"]
-    count: Count
-    peak: Quantity | None
-    reserved: Quantity
 
 
 def demand(

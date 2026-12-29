@@ -10,7 +10,18 @@ from pathlib import Path
 from typing import Any
 
 from ..execution import Outcome, Work
-from ..files import CoreError, IntegrityError, Invalid, finish_task, joined, mkdir, now, write_json
+from ..files import (
+    CoreError,
+    IntegrityError,
+    Invalid,
+    directory,
+    finish_task,
+    joined,
+    mkdir,
+    now,
+    regular,
+    write_json,
+)
 from ..installation import Workspace
 from ..planning import Job
 from ..state import Active
@@ -32,15 +43,14 @@ class NativeRunner:
     def stopped(self, active: Active) -> bool:
         folder = self.scratch(active)
         path = folder / "lease"
-        if folder.is_symlink() or path.is_symlink():
-            return False
-        if not path.exists():
-            return True
         try:
+            directory(folder.parent)
+            if not directory(folder) or not regular(path):
+                return True
             with path.open("rb") as file:
                 fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return True
-        except OSError:
+        except (IntegrityError, OSError):
             return False
 
     def recover(self, active: Active, job: Job, native: Path) -> Outcome | None:
@@ -191,7 +201,8 @@ class NativeRunner:
         if not venv:
             raise Invalid("No local application environment for this task")
         scratch = self.scratch(work.active)
-        if scratch.exists() or scratch.is_symlink() or scratch.parent.is_symlink():
+        directory(scratch.parent)
+        if directory(scratch):
             raise IntegrityError("Existing native attempt must be reconciled first")
 
         def initialize() -> None:

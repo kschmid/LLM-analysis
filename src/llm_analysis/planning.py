@@ -176,6 +176,14 @@ class Resolved(Versioned):
     def ordered(self) -> bool:
         return self.plan.measurements is not None
 
+    def uses_endpoint(self, job: Job) -> bool:
+        roster = self.rosters.get(job.benchmark)
+        if roster and roster.provider == "harbor":
+            return roster.details.get("agent") not in (None, "oracle")
+        # A pre-roster native Harbor receipt alone does not establish participation.
+        protocol = self.protocols[job.benchmark]
+        return not (protocol.prepared and protocol.definition.provider == "harbor")
+
     def effective_identity(self, job: Job, context: int | None) -> str:
         # The maximum supported window at the workload's required stream
         # count is implicit in the original identity. Any reduction is material.

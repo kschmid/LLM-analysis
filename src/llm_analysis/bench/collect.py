@@ -9,9 +9,12 @@ from ..execution import Outcome
 from ..files import (
     CoreError,
     IntegrityError,
+    Invalid,
     digest,
+    directory,
     load_config,
     read_json,
+    regular,
     sync_dir,
     sync_tree,
     write_json,
@@ -22,6 +25,7 @@ from ..protocols import Result
 from ..state import Active, evidence_files
 from . import accounting, enclave, episodes, loca, mirror, network, ownership, telemetry, verdict
 from .attribution import verify_requests
+from .evidence import matching
 from .images import docker
 from .models import Locked, Manifest, Unit
 from .qualification import Qualification
@@ -30,7 +34,7 @@ from .relay import requires_model
 
 def quiesce(owner: str, native: Path) -> None:
     """Stop writers before sealing output, keep all objects until grading completes."""
-    if (native / "stopped.json").exists():
+    if regular(native / "stopped.json"):
         return
     states = []
     for ident in ownership.owned("container", owner):
@@ -64,10 +68,8 @@ def preserve(scratch: Path, native: Path) -> None:
     # directories atomically instead of copying multi-GB trajectories twice.
     for name in ("jobs", "results"):
         tree = scratch / name
-        if tree.is_symlink():
-            raise IntegrityError("Unexpected linked result tree")
-        if tree.exists():
-            if not tree.is_dir() or (native / name).exists():
+        if directory(tree):
+            if directory(native / name):
                 raise IntegrityError("Ambiguous native output location")
             evidence_files(tree)
             tree.rename(native / name)
@@ -99,7 +101,7 @@ def check_sandboxes(native: Path, m: Manifest, unit: Unit, series: accounting.Se
             actual.add(role)
     if required - actual:
         issues.append("missing_container")
-    audit = read_json(native / "network.json") if (native / "network.json").is_file() else {}
+    audit = read_json(native / "network.json") if regular(native / "network.json") else {}
     if not network.complete(unit, audit.get("bindings", []), audit.get("transitions", [])):
         issues.append("unverified_network")
     return sorted(set(issues))
@@ -185,7 +187,7 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
     unit = m.units[job.task]
     if job.task_checksum != digest([locked.sha256, unit.task.checksum]):
         raise IntegrityError("Attempt manifest differs from the accepted job")
-    launch = read_json(native / "launch.json") if (native / "launch.json").exists() else {}
+    launch = read_json(native / "launch.json") if regular(native / "launch.json") else {}
     if launch and (
         launch["identity"] != job.identity
         or launch["task"] != job.task
@@ -193,7 +195,7 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
         or launch["lock"] != locked.sha256
     ):
         raise IntegrityError("Execution identity does not match the reservation")
-    end = read_json(native / "end.json") if (native / "end.json").exists() else {}
+    end = read_json(native / "end.json") if regular(native / "end.json") else {}
     summary = telemetry.usage(native)
     summary["faults"] = sorted(set([*summary["faults"], *end.get("model_failures", [])]))
     series = telemetry.containers(native)
@@ -208,7 +210,7 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
     ):
         issues.append("episode_timeout")
     blocked = [
-        row for f in (native / "docker").glob("*.json") if "blocked" in (row := read_json(f))
+        row for f in matching(native / "docker", "*.json") if "blocked" in (row := read_json(f))
     ]
     if end.get("docker_failures") or blocked:
         issues.append("blocked_docker_operation")
@@ -216,8 +218,18 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
         issues.append("missing_inference")
     if not launch:
         issues.append("missing_launch")
-    elif summary["calls"] and not verify_requests(native, active, job, launch):
-        issues.append("request_policy_mismatch")
+    elif summary["calls"]:
+        faults = set(summary["faults"])
+        if not verify_requests(
+            native,
+            active,
+            job,
+            launch,
+            termination_faults=faults,
+            episode=bool(m.recipe.evalscope and m.recipe.evalscope.dataset == loca.NAME),
+        ):
+            issues.append("request_policy_mismatch")
+        summary["faults"] = sorted(faults)
     checksum = launch.get("binding", {}).get("checksum")
     imported = verdict.grade(native, m, unit, checksum)
     resolution = None
@@ -268,6 +280,7 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
         "unit": job.task,
         "execution": end,
         "recovered_before_exit_record": not end,
+        "completion_policy_checked": True,
         "usage": summary,
         "network": unit.network,
         "validation": issues,
@@ -307,13 +320,13 @@ def finish(
         owner = ownership.owner_id(root, active.id)
         outcome = recover_outcome(active, job, native)
         file = native / "initialization.json"
-        if not file.exists():
-            if scratch.exists():
+        if not regular(file):
+            if directory(scratch):
                 raise IntegrityError("Unknown attempt scratch directory")
             return outcome
         locked = load_config(file, Locked)
-        if scratch.is_symlink() or scratch.parent.is_symlink():
-            raise IntegrityError("Linked trial directory")
+        directory(scratch.parent)
+        directory(scratch)
         if not outcome:
             if locked.manifest.images:
                 network.retry(owner, native)
@@ -338,11 +351,9 @@ def finish(
                             pair[1],
                             scratch,
                         )
-                    except (CoreError, ValueError, OSError, KeyError) as error:
+                    except (Invalid, ValueError, KeyError) as error:
                         write_json(native / "replay-error.json", {"reason": type(error).__name__})
-            if (native / "launch.json").is_file() and not (
-                native / "final-occupancy.json"
-            ).exists():
+            if regular(native / "launch.json") and not regular(native / "final-occupancy.json"):
                 from .sampling import disk_usage
 
                 ids = (
@@ -360,7 +371,7 @@ def finish(
                 raise IntegrityError("Missing sealed outcome")
         if locked.manifest.images:
             ownership.cleanup(owner)
-        if scratch.exists():
+        if directory(scratch):
             shutil.rmtree(scratch)
             sync_dir(scratch.parent)
         return outcome

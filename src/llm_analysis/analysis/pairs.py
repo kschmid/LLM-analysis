@@ -469,7 +469,9 @@ def benchmark(
         elif len(first) != len(base) or len(second) != len(updated):
             reason = "shared_observations" if overlap else "incomplete_repetitions"
             reading = Sample.gap(reason, overlap)
-        elif not all(row.item.status in BINARY for row in base + updated):
+        elif any(
+            report.benchmarks[name].roster.scale != "binary" for report in (baseline, candidate)
+        ) or not all(row.item.status in BINARY for row in base + updated):
             reading = Sample.gap("requires_binary_outcomes", True)
         else:
             reading = Sample.paired(accuracy(base), accuracy(updated), "equal_weight_per_question")

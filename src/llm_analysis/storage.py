@@ -27,6 +27,7 @@ from .files import (
     atomic_file,
     canonical,
     digest,
+    directory,
     loads,
     local,
     lock,
@@ -139,9 +140,10 @@ def _placeholder(spec: Resolved, job: Job, progress: Progress) -> dict:
             "source_run_id": source.run_id,
             "source_job_id": source.job_id,
             "attempt_id": source.attempt_id,
-            "score": source.score,
-            "grade_validity": source.grade_validity,
-            "category": source.category,
+            "score": None if source.reassessment else source.score,
+            "grade_validity": "under_review" if source.reassessment else source.grade_validity,
+            "category": "unknown" if source.reassessment else source.category,
+            "reason": progress.blocked if source.reassessment else None,
             "finished_at": source.finished_at,
         }
     return {
@@ -486,7 +488,11 @@ def verify(folder: Path) -> Manifest:
                 raise IntegrityError("Archived receipt belongs to a different attempt")
             if ref.id in expected:
                 raise IntegrityError("Repeated attempt ID")
-            summary, observations = _rows(plan, job, receipt, ref.retry)
+            if ref.reassessment and ref.reassessment != receipt.recheck(
+                folder / "native" / job.id / ref.id
+            ):
+                raise IntegrityError("Archived reassessment disagrees with the original evidence")
+            summary, observations = _rows(plan, job, receipt.reviewed(ref.reassessment), ref.retry)
             if (
                 historic
                 and re.fullmatch(r"0\.1\.[01]", manifest.core_version)
@@ -732,10 +738,8 @@ class Archive:
         return manifest
 
     def runs(self) -> Iterator[Path]:
-        if self.root.exists():
-            if not self.root.is_dir():
-                raise IntegrityError("Archive root is not a directory")
-            yield from sorted(self.root.glob("plan-*"))
+        if directory(self.root):
+            yield from sorted(path for path in self.root.iterdir() if path.name.startswith("plan-"))
 
     def rows(self, executor: str | None = None) -> Iterator[dict[str, str]]:
         # The CSV is always projected from verified, immutable run directories.
@@ -767,6 +771,12 @@ class Archive:
             if not evidence.get("attempt_consistency_checked") and archived_problem(folder):
                 return
             if not evidence.get("request_evidence_checked") and legacy_gap(folder, evidence):
+                return
+        if row["grade_validity"] == "valid" and row["score"]:
+            from .bench.termination import legacy_faults
+
+            folder = self.folder(row["run_id"]) / "native" / row["job_id"] / row["attempt_id"]
+            if legacy_faults(folder, float(row["score"])):
                 return
         key = row["identity"], int(row["repetition"])
         old = index.get(key)
@@ -815,7 +825,7 @@ class Archive:
                 stream.detach()
             return count
 
-    def validate_sources(self, spec: Resolved, live: LivePlan) -> None:
+    def validate_sources(self, spec: Resolved, live: LivePlan, *, reassess: bool = False) -> None:
         """A long-running mixed plan may outlive access to its original reuse sources."""
         sources: dict[str, dict[str, Job]] = {}
         for job in spec.jobs:
@@ -850,6 +860,12 @@ class Archive:
                 or receipt.finished_at != source.finished_at
             ):
                 raise IntegrityError("Source evidence differs from the accepted reuse decision")
+            if reassess or source.reassessment:
+                changes = receipt.recheck(folder / "native" / source.job_id / source.attempt_id)
+                if source.reassessment and source.reassessment != changes:
+                    raise IntegrityError("Reassessment conflicts with the original reuse source")
+                if reassess:
+                    source.reassessment = changes
 
     def _stage(self, path: Path, store: StateStore, spec: Resolved, live: LivePlan) -> None:
         mkdir(path / "native")
@@ -872,7 +888,7 @@ class Archive:
                 results.append(_placeholder(spec, job, progress))
             for ref in progress.attempts:
                 receipt = store.load_receipt(live.id, job.id, ref.id, ref.checksum)
-                row, samples = _rows(spec, job, receipt, ref.retry)
+                row, samples = _rows(spec, job, receipt.reviewed(ref.reassessment), ref.retry)
                 results.append(row)
                 resources.extend(samples)
                 if job.staging_mib and resource_log.FILE in receipt.files:

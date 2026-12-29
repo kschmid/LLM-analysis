@@ -6,7 +6,15 @@ from pathlib import Path
 from typing import Any
 
 from .files import IntegrityError, canonical
-from .item_evidence import Grade, inventory_for, observed, read_index, request_records, select_grade
+from .item_evidence import (
+    Grade,
+    inventory_for,
+    observed,
+    read_index,
+    rechecked,
+    request_records,
+    select_grade,
+)
 from .planning import Job, Resolved
 from .roster import Roster
 from .state import LivePlan, Progress, Receipt, checked
@@ -228,9 +236,9 @@ def items(
             )
             if framework:
                 calls = {c["call"]: c for c in request_records(path, receipt) if c.get("call")}
-            complete = receipt.result.complete
+            complete = receipt.result.complete and not (ref and ref.reassessment)
         grades = {
-            g.id: g
+            g.id: rechecked(g, ref.reassessment) if ref else g
             for g in observed(
                 inventory,
                 receipt,

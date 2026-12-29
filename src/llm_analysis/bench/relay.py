@@ -17,6 +17,7 @@ from . import loca
 from .evalscope import MODEL
 from .models import LIMIT_FIELDS, Manifest, check_model_options
 from .streams import Peer, Server
+from .termination import completion_fault
 
 
 def requires_model(manifest: Manifest) -> bool:
@@ -323,9 +324,12 @@ class Relay:
         self.consumed = self.consumed.add(reply.generated_tokens)
         if reply.finish == "length":
             record["limit_sources"] = window.binding
-            if reply.generated_tokens < window.allowance:
-                self.faults.append("unexplained_output_limit")
-        if reply.finish == "content_filter" or (reply.finish == "error" and not self.episode):
-            self.faults.append(
-                "content_filter" if reply.finish == "content_filter" else "response_incomplete"
-            )
+        issue = completion_fault(
+            reply.finish,
+            reply.generated_tokens,
+            window.allowance,
+            episode=bool(self.episode),
+            packets=reply.raw,
+        )
+        if issue:
+            self.faults.append(issue)

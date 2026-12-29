@@ -66,3 +66,9 @@ Use an optional price entry by measurement ID or model name. The ID takes preced
 ## Verifier packages
 
 For a [frozen verifier snapshot](mirrors.md), `verifier_resolution` records the validated pip resolution for the attempt. A comparison reports `different_verifier_dependencies` in the benchmark warnings when the snapshot, pip version or package identity differs. Incompatible conditions stay outside the matched set. `unknown_runtime_dependencies` identifies unobserved roles independently. The report checksum locates the original observation. A change in that checksum alone need not change package identity.
+
+## Earlier grades
+
+`verify` checks the integrity of what was originally saved. `report` also checks whether the evidence still supports the grade. A response ending in an abort or an unexplained truncation can disqualify an older completion. Other independently verified answers in the same batch stay available. The original framework score remains visible as `native_score` when recorded. It enters the official total only if the final attempt supplied a verified complete grade. Filling a gap with an earlier partial answer cannot restore that official total.
+
+Only a declared binary scale supports accuracy and cost per solved item. A fractional workload keeps its own score even when a particular selection happened to return only zeros and ones.

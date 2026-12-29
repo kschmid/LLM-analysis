@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..artifacts import DatasetCache
 from ..config import Component, Limits, Requirements, WorkerRequirements
-from ..files import IntegrityError, Invalid, digest, loads, write_json
+from ..files import IntegrityError, Invalid, digest, directory, loads, regular, write_json
 from . import host, images
 from .models import Locked, Manifest, Recipe, Unit, checked_path
 from .snapshots import tree, unpack
@@ -236,12 +236,12 @@ def replay(
 
     m = locked.manifest
     results = native / "results"
-    if not results.is_dir() or not (results / "predictions").exists():
+    if not directory(results) or not directory(results / "predictions"):
         return
     evidence_files(results)
     expected = {digest([subset, key]) for subset, ids in unit.samples.items() for key in ids}
     folder = results / "attribution"
-    if all((folder / (key + ".json")).is_file() for key in expected):
+    if all(regular(folder / (key + ".json")) for key in expected):
         return
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
@@ -257,5 +257,5 @@ def replay(
         raise Invalid("Unexpected problem in replay")
     for key, body in proofs.items():
         path = folder / (key + ".json")
-        if not path.exists():
+        if not regular(path):
             write_json(path, body, replace=False)

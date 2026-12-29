@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from .execution import Outcome, Work
-from .files import IntegrityError, digest, file_digest, read_json, write_json
+from .files import IntegrityError, digest, file_digest, read_json, regular, write_json
 from .planning import Job
 from .protocols import Result
 from .resources import Observation
@@ -35,7 +35,7 @@ def seal(
 
 def recover_outcome(active: Active, job: Job, native: Path) -> Outcome | None:
     path = native / "outcome.json"
-    if not path.exists():
+    if not regular(path):
         return None
     data = read_json(path)
     checksum = data.pop("_sha256", None)

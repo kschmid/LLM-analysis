@@ -57,6 +57,14 @@ Each native invocation needs a fresh working tree. Admission reserves the framew
 - `resources.csv` records [reservations, timed samples, peaks and gaps](resources.md) for the application, containers and trial files. `containers/` contains the raw cgroup series, including the enforcing ancestor and the child's own swap limit. OOM events invalidate memory calibration.
 - Use `llm-analysis verify local/archive/RUN_ID` before moving evidence or comparing it. The data directory can contain prompts, user content and outputs. Protect it as private application data.
 
+## Evidence at completion and restart
+
+A completion needs an attributable answer and a recognized stop. An unexplained truncation, conflicting stop reasons or an aborted response cannot supply a grade. A reported length stop needs evidence that the actual allowance was exhausted. LOCA can discard a response only under its own retry protocol. A binary Harbor reward must be zero or one. A fractional grade must lie between zero and one.
+
+Collection distinguishes an absent verdict from a read failure. A temporary read error holds the trial and its evidence for recovery. Once the files are readable, the scheduler can finish grading without repeating model requests. Only an attempt that used the endpoint can establish a successful run there. An oracle trial does not resolve an endpoint incident.
+
+When upgrading, the scheduler rechecks older decisions in unpublished plans, including references to previous runs. A rejected completion stays under review and cannot trigger an automatic rerun. The earlier receipt and any published archive remain unchanged. The scheduler rebuilds affected resource estimates from verified observations, keeps pressure holds and rechecks incident resolution on the original endpoint. Archived reports can therefore differ from a historical CSV. See [how to interpret an earlier grade](benchmark-reports.md#earlier-grades).
+
 ## EvalScope grading
 
 For single-turn tasks, initialization fingerprints each prepared example including the media and grading metadata. During execution the importer matches the rendered question and answer with one wire request, model prediction and review. For MeasureBench, the target is empty. The importer checks the instrument evaluator and ranges in the metadata, and maps the item field `acc` to the report's `accuracy`. The other native metrics stay available in the evidence.

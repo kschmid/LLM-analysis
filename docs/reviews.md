@@ -211,3 +211,11 @@ The last review also checked 22 request accounting cases and eight renderer comp
 Six installed-wheel runs on synthetic HTTP services confirmed the matching case, detected drift confined to the second slot after a peer finished, fell back to measurement on a changed deployment and reported incomplete coverage when a required position was missing. Older portable archives from 0.5.2 gave identical decisions on macOS and both Linux architectures.
 
 All 1,731 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. The ARM64 emulator passed 196 selected tests and 167 on the final revision. Ruff, mypy, schemas, documentation, the source distribution and the installed wheel passed. A paused plan from 0.8.1 resumed with its original grades.
+
+## Integrated benchmark grading and recovery 0.8.3
+
+Six independent reviews traced benchmark outcomes through request capture, official scoring, restart, reuse, calibration and offline reporting. The [grading tests](../tests/test_grading_integrity.py) cover unreadable evidence, interrupted streams, contradictory finish reasons, unexplained truncation, scores outside the declared scale and the distinction between an oracle run and an endpoint response. A fractional scorer with only zeroes and ones in a sample still uses its native scale. An unreadable file keeps the attempt pending for recovery.
+
+On upgrade, a newly identified bad response invalidates the aggregate and its reuse. Attributable sibling items remain available. Recovery revisits any affected incident or resource estimate, including a paused plan and a reservation that previously required approval. The original archived files and their checksums stay unchanged. The final replay of the reviewer's upgrade, interruption and admission cases passed 122 checks, with four inapplicable cases skipped. The rebuilt catalogs from 68 older archives matched all 124 original item grades in their offline reports.
+
+All 1,812 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. The ARM64 emulator passed 158 selected tests on the final revision. The installed wheel passed a combined local run with synthetic inputs, Harbor and EvalScope on isolated Debian. Ruff, mypy, schema and guide checks, source and wheel packaging and restart of a paused 0.8.2 plan passed.

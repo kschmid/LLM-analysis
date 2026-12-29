@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from ..files import CoreError, Invalid, loads, read_json, write_json
+from ..files import CoreError, Invalid, loads, read_json, regular, write_json
 from .models import Unit
 from .ownership import ROLE, object_info
 
@@ -176,7 +176,7 @@ def confirm(owner: str, change: dict) -> bool:
 
 def retry(owner: str, native: Path) -> None:
     path = native / "network.json"
-    if not path.exists():
+    if not regular(path):
         return
     record = read_json(path)
     changed = False

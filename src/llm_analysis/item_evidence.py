@@ -13,7 +13,7 @@ from .files import IntegrityError, Invalid, digest, loads
 from .planning import Protocol
 from .protocols import SHA, Result
 from .request_parameters import sampling, settings_for_item
-from .roster import Roster, from_lock
+from .roster import Roster, from_lock, in_scale
 from .state import Receipt
 
 Json = dict[str, Any]
@@ -247,10 +247,7 @@ def observed(
         if (
             score is not None
             and inventory.provider == "harbor"
-            and (
-                (inventory.scale == "binary" and score not in (0, 1))
-                or (inventory.scale == "fraction" and not 0 <= score <= 1)
-            )
+            and not in_scale(inventory.scale, score)
         ):
             status = "native_grade"
         if score is None:
@@ -299,6 +296,30 @@ def observed(
                 conditions=environment,
             )
         )
+
+
+def rechecked(row: Grade, rejected: dict[str, str]) -> Grade:
+    if not rejected or row.score is None:
+        return row
+    refs = row.request if isinstance(row.request, list) else [row.request]
+    if (
+        "0" not in rejected
+        and refs
+        and all(type(n) is int and str(n) not in rejected for n in refs)
+    ):
+        return row
+    reason = next(
+        (rejected[str(n)] for n in refs if str(n) in rejected), sorted(rejected.values())[0]
+    )
+    return row.model_copy(
+        update={
+            "score": None,
+            "status": "under_review",
+            "reason": reason,
+            "category": "unknown",
+            "native": {},
+        }
+    )
 
 
 def select_grade(rows: list[Grade], complete: bool, state: str) -> Item:

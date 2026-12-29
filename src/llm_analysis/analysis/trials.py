@@ -9,6 +9,7 @@ from ..item_evidence import (
     inventory_for,
     observed,
     read_index,
+    rechecked,
     request_records,
     select_grade,
 )
@@ -163,6 +164,16 @@ def read_unit(
             else attempt.evidence
         )
         calls = {c["call"]: c for c in attempt.calls if c.get("call")}
+        rejected = (
+            receipt.recheck(native_path(entry, receipt))
+            if framework and (receipt.result.complete or index.get("items"))
+            else {}
+        )
+        if rejected:
+            attempt.validity = "under_review"
+            attempt.category = "unknown"
+            attempt.reason = sorted(rejected.values())[0]
+            attempt.faults = sorted(set(attempt.faults) | set(rejected.values()))
         for row in observed(
             inventory,
             receipt,
@@ -174,7 +185,7 @@ def read_unit(
             evidence,
             calls,
         ):
-            grades[row.id].append(row)
+            grades[row.id].append(rechecked(row, rejected))
     if not attempts:
         for row in observed(
             inventory,
@@ -189,10 +200,8 @@ def read_unit(
         ):
             grades[row.id].append(row)
     grade = entry.receipt.result if entry.receipt else None
-    items = [
-        select_grade(rows, bool(grade and grade.complete), entry.status.state)
-        for rows in grades.values()
-    ]
+    complete = bool(grade and grade.complete and attempts and attempts[-1].validity == "valid")
+    items = [select_grade(rows, complete, entry.status.state) for rows in grades.values()]
     aggregation = index.get("aggregation", {})
     return UnitResult(
         job_id=job.id,
@@ -203,7 +212,11 @@ def read_unit(
         conditions=conditions(job, protocol, record),
         reused=bool(entry.status.reused),
         state=entry.status.state,
-        missing=entry.missing if not grade or not grade.complete else None,
+        missing=entry.missing
+        if not grade or not grade.complete
+        else None
+        if complete
+        else attempts[-1].reason,
         attempts=attempts,
         items=items,
         aggregation=aggregate_fields(aggregation),

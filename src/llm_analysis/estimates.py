@@ -145,7 +145,9 @@ class Durations:
                     self.add(
                         specs[pid],
                         job,
-                        checked(store.receipt_path(pid, job.id, ref.id), Receipt, ref.checksum),
+                        checked(
+                            store.receipt_path(pid, job.id, ref.id), Receipt, ref.checksum
+                        ).reviewed(ref.reassessment),
                     )
         for folder in archive.runs():
             try:
@@ -159,7 +161,10 @@ class Durations:
                         receipt = checked(
                             folder / "attempts" / f"{ref.id}.json", Receipt, ref.checksum
                         )
-                        self.add(spec, job, receipt)
+                        changes = ref.reassessment or receipt.recheck(
+                            folder / "native" / job.id / ref.id
+                        )
+                        self.add(spec, job, receipt.reviewed(changes))
                 self.close(spec.id)
             except (OSError, CoreError, KeyError):
                 # If an offline archive was moved after startup validation, omit its estimate.

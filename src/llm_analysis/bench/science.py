@@ -7,8 +7,10 @@ import re
 from collections import defaultdict, deque
 from pathlib import Path
 
-from ..files import Invalid, digest, read_json
+from ..files import Invalid, digest
+from ..files import read_evidence as read_json
 from .attribution import message, wire_key
+from .evidence import matching, present
 from .models import Unit
 
 
@@ -53,7 +55,7 @@ def executed(root: Path) -> list[str]:
     checks = []
     commands: set[str] = set()
     starts: set[str] = set()
-    for path in sorted((root / "docker").glob("*.json")):
+    for path in sorted(matching(root / "docker", "*.json")):
         row = read_json(path)
         if "script" in row:
             name = row["script"]["name"]
@@ -120,7 +122,7 @@ class Science:
         self.wire: dict[str, deque[int]] = defaultdict(deque)
         if set(self.samples) != set(unit.samples):
             raise Invalid("Missing assigned problems")
-        for i, path in enumerate(sorted((root / "requests").glob("*.json")), 1):
+        for i, path in enumerate(sorted(matching(root / "requests", "*.json")), 1):
             row = read_json(path)
             if row["call"] != i:
                 raise Invalid("Ambiguous call sequence")
@@ -142,7 +144,7 @@ class Science:
         trace_file = (
             self.root / "results" / "attribution" / (digest([subset, str(row["index"])]) + ".json")
         )
-        if not trace_file.is_file():
+        if not present(trace_file):
             raise Invalid("Missing cumulative prompt verification")
         trace = read_json(trace_file)
         if (

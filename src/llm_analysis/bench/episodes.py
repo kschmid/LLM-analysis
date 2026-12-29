@@ -6,10 +6,12 @@ import shlex
 from datetime import datetime
 from pathlib import Path
 
-from ..files import Invalid, digest, loads, read_json
+from ..files import Invalid, digest, loads
+from ..files import read_evidence as read_json
 from . import loca
 from .attribution import message, wire_key
 from .evalscope import BASE_URL, MODEL
+from .evidence import matching, present
 from .models import Unit
 
 
@@ -21,7 +23,7 @@ def command_evidence(root: Path, unit: Unit, config: dict) -> None:
     executions: list[str] = []
     started: list[str] = []
     ended: list[str] = []
-    for path in sorted((root / "docker").glob("*.json")):
+    for path in sorted(matching(root / "docker", "*.json")):
         row = read_json(path)
         route = row.get("path", "")
         if "command" in row:
@@ -117,7 +119,7 @@ def timed_out(root: Path, unit: Unit) -> bool:
         seconds = unit.native["protocol"]["episode_seconds"]
         token = None
         start = None
-        for path in sorted((root / "docker").glob("*.json")):
+        for path in sorted(matching(root / "docker", "*.json")):
             row = read_json(path)
             cmd = row.get("command", [])
             if (
@@ -157,7 +159,7 @@ def timed_out(root: Path, unit: Unit) -> bool:
                             or (status["exit"] == 137 and elapsed + 0.25 >= seconds + 5)
                         )
                     )
-    except (ValueError, TypeError, KeyError, AttributeError, OSError, Invalid):
+    except (ValueError, TypeError, KeyError, AttributeError, Invalid):
         return False
     return False
 
@@ -207,7 +209,7 @@ def replay_turns(
     payload = trajectory["provider_payload"]
     events = trajectory["events"]
     trims = {e["step"]: e for e in events["trim"]}
-    calls = sorted((root / "requests").glob("*.json"))
+    calls = sorted(matching(root / "requests", "*.json"))
     if (
         trajectory.get("schema_version") != "loca_traj_v1"
         or trajectory["backend"] != "openai"
@@ -231,7 +233,7 @@ def replay_turns(
         if attempts > max_attempts or step > steps:
             raise Invalid("Unexpected LOCA retry")
         wire = read_json(path)
-        wire_key(wire)
+        wire_key(wire, episode=True)
         incoming = wire["incoming"]
         if step in trims:
             prior = after_trim(prior, trims.pop(step))
@@ -339,7 +341,7 @@ class Episodes:
         log = folder / "env.log"
         # Upstream can still write status=success and a zero when the input
         # generator returned early. Missing submissions after setup are normal.
-        if log.is_file():
+        if present(log):
             with log.open(errors="replace") as stream:
                 if any(
                     re.search(

@@ -4,12 +4,15 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
-from ..files import IntegrityError, Invalid, digest, read_json
+from ..files import IntegrityError, Invalid, digest
+from ..files import read_evidence as read_json
 from ..generation import Consumption, RequestWindow
 from ..planning import Job
 from ..state import Active
 from ..transport import Reply
+from .evidence import matching
 from .models import LIMIT_FIELDS, Unit
+from .termination import record_fault
 
 
 def message(text: Any) -> str:
@@ -22,11 +25,12 @@ def message(text: Any) -> str:
     raise Invalid("Unrecognized message content")
 
 
-def wire_key(row: dict) -> str:
+def wire_key(row: dict, *, episode: bool = False) -> str:
     if (
         row.get("status") != 200
         or row.get("faults")
         or row.get("termination") is None
+        or record_fault(row, episode=episode)
         or not row.get("window")
         or row["window"].get("formatted_tokens") != row["input_tokens"]
         or row["output_tokens"] > row["window"]["allowance"]
@@ -46,7 +50,7 @@ class SingleTurn:
     def __init__(self, root: Path, unit: Unit, *, partial: bool = False):
         self.samples = read_json(root / "launch.json")["binding"]["samples"]
         self.wire: dict[str, deque[int]] = defaultdict(deque)
-        files = sorted((root / "requests").glob("*.json"))
+        files = sorted(matching(root / "requests", "*.json"))
         if (not partial and len(files) != sum(map(len, unit.samples.values()))) or set(
             self.samples
         ) != set(unit.samples):
@@ -55,7 +59,9 @@ class SingleTurn:
             record = read_json(file)
             if record["call"] != i:
                 raise Invalid("Ambiguous call sequence")
-            if partial and (record.get("faults") or record.get("status") != 200):
+            if partial and (
+                record.get("faults") or record.get("status") != 200 or record_fault(record)
+            ):
                 continue
             self.wire[wire_key(record)].append(i)
 
@@ -90,7 +96,15 @@ class SingleTurn:
         return self.wire[key].popleft()
 
 
-def verify_requests(native: Path, active: Active, job: Job, launch: dict) -> bool:
+def verify_requests(
+    native: Path,
+    active: Active,
+    job: Job,
+    launch: dict,
+    *,
+    episode: bool = False,
+    termination_faults: set[str] | None = None,
+) -> bool:
     """Check successful wire records against the authorized model and effective budgets."""
     consumed = Consumption()
     try:
@@ -102,9 +116,14 @@ def verify_requests(native: Path, active: Active, job: Job, launch: dict) -> boo
         effort = job.generation.reasoning_effort
         if bool(effort) != system["supports_effort"]:
             return False
-        for path in sorted((native / "requests").glob("*.json")):
+        for path in sorted(matching(native / "requests", "*.json")):
             row = read_json(path)
             if row.get("faults"):
+                # Only account() sets count_source. A rejected completion may
+                # spend its budget, while a torn packet never reached that step.
+                tokens = row.get("output_tokens")
+                if row.get("count_source") and type(tokens) is int and tokens >= 0:
+                    consumed = consumed.add(tokens)
                 continue
             params = row["parameters"]
             window = RequestWindow.model_validate(row["window"])
@@ -163,9 +182,14 @@ def verify_requests(native: Path, active: Active, job: Job, launch: dict) -> boo
                 or response.generated_tokens is None
                 or response.generated_tokens != row["output_tokens"]
                 or response.generated_tokens > window.allowance
-                or (response.finish == "length" and response.generated_tokens != window.allowance)
             ):
                 return False
+            if fault := record_fault(row, episode=episode):
+                if termination_faults is None:
+                    return False
+                # Preserve legitimate siblings of a failed call in an older journal.
+                # Complete grades are barred by the same fault as in live execution.
+                termination_faults.add(fault)
             consumed = consumed.add(response.generated_tokens)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, Invalid, IntegrityError):
         return False

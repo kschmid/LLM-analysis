@@ -29,6 +29,14 @@ class Roster(Schema):
     configuration: dict[Text, Any] = Field(default_factory=dict, exclude_if=lambda x: not x)
 
 
+def in_scale(scale: str | None, value: float) -> bool:
+    if scale == "binary":
+        return value in (0, 1)
+    if scale == "fraction":
+        return 0 <= value <= 1
+    return True
+
+
 def from_lock(locked: "Locked") -> Roster:
     m = locked.manifest
     recipe = m.recipe

@@ -5,12 +5,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..files import IntegrityError, Invalid, file_digest, loads, read_json
+from ..files import IntegrityError, Invalid, file_digest, loads
+from ..files import read_evidence as read_json
 from ..protocols import Result
+from ..roster import in_scale
 from . import loca
 from .attribution import SingleTurn
 from .episodes import Episodes
 from .evalscope import MODEL
+from .evidence import matching, present
 from .models import Manifest, Unit
 from .science import Science
 
@@ -44,7 +47,7 @@ def harbor(
     spec = m.recipe.harbor
     assert spec
     root = folder / "jobs" / "run"
-    candidates = sorted(root.glob("*/result.json"))
+    candidates = sorted(matching(root, "*/result.json"))
     if not candidates:
         return unknown("missing_trial")
     if len(candidates) != 1:
@@ -85,16 +88,18 @@ def harbor(
                 )
             )
         return unknown("unverified_native_grade", review=grade is not None)
-    job = read_json(root / "result.json") if (root / "result.json").is_file() else {}
+    job = read_json(root / "result.json") if present(root / "result.json") else {}
     if job and job.get("n_total_trials") != 1:
         return unknown("ambiguous_native_job", review=True)
     if failure and failure not in {"AgentTimeoutError", "AgentMaxTurnsExceededError"}:
         return unknown("disputed_trial", review=True)
     value = score(grade)
+    if not in_scale(spec.reward_scale, value):
+        return unknown("reward_scale_mismatch", review=True)
     text = file.parent / "verifier" / "reward.txt"
     structured = text.with_suffix(".json")
-    if (spec.metric == "reward" and text.exists() and float(text.read_text().strip()) != value) or (
-        structured.exists() and score(read_json(structured).get(spec.metric)) != value
+    if (spec.metric == "reward" and present(text) and float(text.read_text().strip()) != value) or (
+        present(structured) and score(read_json(structured).get(spec.metric)) != value
     ):
         return unknown("conflicting_verifier_evidence", review=True)
     result = Result(
@@ -284,10 +289,10 @@ def partial(
     if any(
         path.parent.name != MODEL or path.name not in allowed
         for kind in ("reviews", "predictions")
-        for path in (root / kind).glob("*/*.jsonl")
+        for path in matching(root / kind, "*/*.jsonl")
     ):
         return unknown("unexpected_official_selection", review=True)
-    if not any((root / "reviews").glob("*/*.jsonl")):
+    if not any(matching(root / "reviews", "*/*.jsonl")):
         return missing
     attribution = attributor(spec.dataset, folder, unit, partial=True)
     items = []
@@ -295,7 +300,7 @@ def partial(
         name = f"{spec.dataset}_{subset}.jsonl"
         reviews = root / "reviews" / MODEL / name
         predicted = root / "predictions" / MODEL / name
-        if not reviews.is_file() or not predicted.is_file():
+        if not present(reviews) or not present(predicted):
             continue
         review = jsonlines(reviews, partial=True)
         predictions = jsonlines(predicted, partial=True)
@@ -345,7 +350,7 @@ def evalscope(folder: Path, m: Manifest, unit: Unit) -> Verdict:
     spec = m.recipe.evalscope
     assert spec
     root = folder / "results"
-    reports = list((root / "reports").glob("*/*.json"))
+    reports = list(matching(root / "reports", "*/*.json"))
     if not reports:
         return partial(folder, m, unit)
     if len(reports) != 1:
@@ -402,7 +407,7 @@ def evalscope(folder: Path, m: Manifest, unit: Unit) -> Verdict:
         return partial(folder, m, unit, "incomplete_official_coverage")
     files = {f"{spec.dataset}_{subset}.jsonl": subset for subset in unit.samples}
     paths = {
-        kind: {f.name: f for f in (root / kind / MODEL).glob("*.jsonl")}
+        kind: {f.name: f for f in matching(root / kind / MODEL, "*.jsonl")}
         for kind in ("reviews", "predictions")
     }
     if any(set(group) != set(files) for group in paths.values()):
@@ -488,7 +493,8 @@ def grade(folder: Path, m: Manifest, unit: Unit, checksum: str | None = None) ->
     except (
         Invalid,
         IntegrityError,
-        OSError,
+        FileNotFoundError,
+        NotADirectoryError,
         KeyError,
         IndexError,
         AttributeError,

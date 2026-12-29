@@ -260,6 +260,12 @@ def test_official_precedence_and_no_substitute(request):
         "metric": {"name": "accuracy", "aggregation": "custom"},
     }
     section.roster.aggregation = "native_only"
+    # The missing report still bars the synthesized score until there is an
+    # attributable final receipt, even with one verified grade per item.
+    assert tally(section.roster, [unit]).reason == "unverified_native_aggregate"
+    unit.final.validity = "valid"
+    for item in unit.items:
+        item.selection = "complete"
     weighted = tally(section.roster, [unit])
     assert weighted.source == "native" and weighted.score == 0.8
     assert weighted.correct / weighted.denominator == 0.25

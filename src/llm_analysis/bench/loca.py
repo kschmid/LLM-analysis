@@ -21,6 +21,7 @@ from ..files import (
     file_digest,
     loads,
     read_json,
+    regular,
     write_json,
 )
 from . import enclave, host, images, ownership
@@ -418,7 +419,7 @@ def replay(
 ) -> None:
     path = native / "episode" / "trajectory.json"
     dest = path.with_name("attribution.json")
-    if not path.is_file() or dest.exists():
+    if not regular(path) or regular(dest):
         return
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as name:
@@ -462,7 +463,7 @@ def collect(native: Path, unit: Unit, owner: str) -> None:
     }
     for filename, path in files.items():
         dest = target / filename
-        if dest.exists():
+        if regular(dest):
             continue
         try:
             proc = subprocess.run(

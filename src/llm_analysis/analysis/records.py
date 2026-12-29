@@ -261,7 +261,8 @@ class Reader:
                 history = run.history(job)
                 selected = Selection(job, progress, run, job, history)
             else:
-                if ref.run_id == run.id or progress.attempts or progress.state != "completed":
+                allowed = {"incomplete", "cancelled"} if ref.reassessment else {"completed"}
+                if ref.run_id == run.id or progress.attempts or progress.state not in allowed:
                     raise IntegrityError("Invalid reuse chain")
                 original = self.by_id(ref.run_id, run.folder.parent)
                 if original is None:
@@ -298,6 +299,10 @@ class Reader:
                     != (ref.identity or job.identity)
                 ):
                     raise IntegrityError("Unverified reuse decision")
+                if ref.reassessment and ref.reassessment != receipt.recheck(
+                    original.folder / "native" / prior.id / receipt.active.id
+                ):
+                    raise IntegrityError("Unverified reuse reassessment")
                 selected = Selection(job, progress, original, prior, history)
             self._capacity_source(job, (selected.source or run).folder.parent, dependencies)
             if selected.receipt:

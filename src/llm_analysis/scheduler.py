@@ -11,11 +11,12 @@ from .catalog import Catalog
 from .config import Plan
 from .estimates import Durations
 from .execution import Outcome, Recover, Usage, Work
-from .files import Conflict, IntegrityError, Invalid, digest, mkdir, now
+from .files import Conflict, IntegrityError, Invalid, digest, directory, mkdir, now
 from .installation import Workspace
 from .monitoring import Activity, Monitors
 from .planning import Job, Resolved, new_id, resolve, validate_resume
 from .protocols import Result
+from .reassessment import restore_decisions
 from .resources import Binding, Observation, Reservation, Sample, learn, zero
 from .state import (
     FINISHED,
@@ -97,6 +98,7 @@ class Scheduler:
             self.specs.clear()
             self.jobs.clear()
             if not self.store.current.exists():
+                self.snapshot.grade_policy_checked = True
                 self._save()
             self.authority = volumes(self.root, self.workspace.storage, "scheduler", publish=True)
             assert self.authority
@@ -164,10 +166,22 @@ class Scheduler:
         ]
 
     def _recover(self) -> None:
+        refresh = not self.snapshot.grade_policy_checked
+        for live in self.plans.values():
+            published = live.state in FINISHED and directory(self.archive.folder(live.id))
+            spec = self.store.load_plan(live, reassess=not published)
+            self._attach(spec)
+            if not published:
+                self.archive.validate_sources(spec, live, reassess=True)
+                if self._reassess(live):
+                    refresh = True
+        if refresh:
+            # One atomic upgrade across all endpoints. Reconcile history
+            # before using it to size, block, or dispatch another job.
+            restore_decisions(self.archive, self.store, self.snapshot, self.specs)
+            self.snapshot.grade_policy_checked = True
+            self._save()
         for live in list(self.plans.values()):
-            self._attach(self.store.load_plan(live))
-            if live.state not in FINISHED:
-                self.archive.validate_sources(self.specs[live.id], live)
             if live.state in FINISHED:
                 self._archive(live)
                 continue
@@ -189,6 +203,29 @@ class Scheduler:
             self._settle(live)
         self.archive.persist_incidents(self.snapshot.incidents)
         self.archive.reconcile_staging(self.store, set(self.plans))
+
+    @staticmethod
+    def _reassess(live: LivePlan) -> bool:
+        """Quarantine stale decisions without executing a job the user did not request."""
+        changed = False
+        for progress in live.jobs.values():
+            if progress.state != "completed":
+                continue
+            if progress.reused:
+                reasons = progress.reused.reassessment
+            elif progress.attempts:
+                reasons = progress.attempts[-1].reassessment
+            else:
+                continue
+            if reasons:
+                progress.state = (
+                    "cancelled" if progress.cancel or live.intent == "cancel" else "incomplete"
+                )
+                progress.blocked = sorted(reasons.values())[0]
+                changed = True
+        if changed and live.state == "completed":
+            live.state = "incomplete"
+        return changed
 
     def _interrupted(self, active: Active) -> Receipt:
         native = self.store.native(active)
@@ -286,6 +323,14 @@ class Scheduler:
             raise Conflict("Storage configuration differs from the initialized root")
         self._volumes()
         current = self.snapshot if self.store.owned else self.store.read()
+        if not self.store.owned and current.generation and not current.grade_policy_checked:
+            # A preview must use the same calibration as the first dispatch.
+            # Inspect only committed receipts in this private in-memory snapshot.
+            saved = {
+                live.id: self.store.load_plan(live, reassess=True)
+                for live in current.plans.values()
+            }
+            restore_decisions(self.archive, self.store, current, saved)
         spec = resolve(self.workspace, plan, endpoint, rerun=rerun, effort=effort)
         active = next((p.id for p in current.plans.values() if p.endpoint_id == endpoint), None)
         index = {}
@@ -532,7 +577,9 @@ class Scheduler:
         live = self.plans[active.claim.plan]
         spec = self.specs[live.id]
         job = self.jobs[active.claim.job]
-        result = receipt.result
+        changes = receipt.recheck(self.store.native(active))
+        effective = receipt.reviewed(changes)
+        result = effective.result
         valid = result.complete
         if result.grade_validity == "not_applicable" and not spec.ordered:
             raise IntegrityError("An unscored measurement cannot satisfy a benchmark job")
@@ -542,6 +589,7 @@ class Scheduler:
             receipt.observations,
             valid=valid,
             policy=self.workspace.resources,
+            decisions=active.claim.sizing,
         )
         endpoint = live.endpoint_id
         prior = self.snapshot.latest_success.get(endpoint)
@@ -555,7 +603,7 @@ class Scheduler:
             )
             if prior:
                 self._resolve_incidents(endpoint, prior)
-        elif valid:
+        elif valid and spec.uses_endpoint(job):
             success = Resolution(
                 kind="successful_run",
                 at=receipt.finished_at,
@@ -567,7 +615,7 @@ class Scheduler:
                 self.snapshot.latest_success[endpoint] = success
             self._resolve_incidents(endpoint, success)
         self.activity.pop(active.id, None)
-        self.durations.add(spec, job, receipt)
+        self.durations.add(spec, job, effective)
         progress.active = None
         progress.blocked = None
         can_retry = (
@@ -600,6 +648,7 @@ class Scheduler:
             Completed(
                 id=active.id,
                 checksum=digest(receipt.model_dump()),
+                reassessment=changes,
                 staged_bytes=sum(
                     (self.store.native(active) / name).stat().st_size for name in receipt.files
                 )
@@ -724,13 +773,19 @@ class Scheduler:
     def _archive(self, live: LivePlan) -> None:
         spec = self.specs[live.id]
         try:
-            live.incidents = {
-                ref.id: self.snapshot.incidents[ref.id].model_copy(deep=True)
-                for p in live.jobs.values()
-                for ref in p.attempts
-                if ref.id in self.snapshot.incidents
-            }
             self._volumes()
+            published = self.archive.folder(live.id)
+            if directory(published):
+                # If rename succeeded before an interruption, its diagnostic
+                # snapshot can predate the latest incident reconciliation.
+                live.incidents = checked(published / "status.json", LivePlan).incidents
+            else:
+                live.incidents = {
+                    ref.id: self.snapshot.incidents[ref.id].model_copy(deep=True)
+                    for p in live.jobs.values()
+                    for ref in p.attempts
+                    if ref.id in self.snapshot.incidents
+                }
             self.archive.publish(self.store, spec, live)
             self._volumes()
             if self.catalog:

@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import tempfile
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -194,13 +195,41 @@ def write_json(path: Path, data: Any, *, replace: bool = True) -> None:
     atomic_bytes(path, canonical(data) + b"\n", replace=replace)
 
 
+def _exists_as(path: Path, check: Callable[[int], bool]) -> bool:
+    # Path.exists/is_file can suppress I/O errors, including on readable volumes.
+    # An error during recovery must leave the lease and any staged data intact.
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not check(mode):
+        raise IntegrityError(f"Unexpected type of evidence path {path}")
+    return True
+
+
+def regular(path: Path) -> bool:
+    return _exists_as(path, stat.S_ISREG)
+
+
+def directory(path: Path) -> bool:
+    return _exists_as(path, stat.S_ISDIR)
+
+
 def read_json(path: Path) -> dict[str, Any]:
+    try:
+        return read_evidence(path)
+    except OSError:
+        raise IntegrityError(f"Cannot read record {path}") from None
+
+
+def read_evidence(path: Path) -> dict[str, Any]:
+    """Allow a caller to retry a failed read without treating it as malformed data."""
     try:
         data = loads(path.read_bytes())
         if not isinstance(data, dict):
             raise IntegrityError(f"Expected object in {path}")
         return data
-    except (Invalid, OSError):
+    except (Invalid, FileNotFoundError, NotADirectoryError):
         raise IntegrityError(f"Cannot read record {path}") from None
 
 

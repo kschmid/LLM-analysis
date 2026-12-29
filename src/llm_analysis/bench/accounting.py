@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Limits, PressurePolicy
-from ..files import CoreError, IntegrityError, loads, read_json
+from ..files import CoreError, IntegrityError, loads, read_json, regular
 from ..planning import Job
 from ..resource_log import Reading, Source
 from ..resources import Metric, Observation
@@ -418,7 +418,7 @@ def lines(path: Path) -> Iterator[bytes]:
 
 def entries(native: Path, stem: str) -> Iterator[dict[str, Any]]:
     path = native / (stem + ".jsonl")
-    if path.is_file():
+    if regular(path):
         for line in lines(path):
             if line:
                 yield loads(line)
@@ -426,11 +426,11 @@ def entries(native: Path, stem: str) -> Iterator[dict[str, Any]]:
 
 def occupancy(native: Path) -> Iterator[dict]:
     prepared = native / "prepared-occupancy.json"
-    if prepared.is_file():
+    if regular(prepared):
         yield read_json(prepared)
     yield from entries(native, "occupancy")
     final = native / "final-occupancy.json"
-    if final.is_file():
+    if regular(final):
         yield read_json(final)
 
 
@@ -488,7 +488,7 @@ def samples(native: Path, series: Series, phases: Phases) -> Iterator[Reading]:
 
 
 def torn(path: Path) -> bool:
-    if not path.is_file():
+    if not regular(path):
         return False
     if not path.stat().st_size:
         return True
@@ -498,9 +498,9 @@ def torn(path: Path) -> bool:
 
 
 def gaps(native: Path, series: Series, phases: Phases) -> Iterator[Reading]:
-    end = read_json(native / "end.json") if (native / "end.json").is_file() else {}
+    end = read_json(native / "end.json") if regular(native / "end.json") else {}
     failures = end.get("monitor_failures", [])
-    started = (native / "launch.json").is_file()
+    started = regular(native / "launch.json")
 
     def gap(
         source: Source,
@@ -532,7 +532,7 @@ def gaps(native: Path, series: Series, phases: Phases) -> Iterator[Reading]:
         path = native / (name + ".jsonl")
         if torn(path):
             yield gap(source, "interrupted_journal")
-        elif started and not path.is_file():
+        elif started and not regular(path):
             yield gap(source, "missing_journal", phases.initial)
         if source in failures:
             yield gap(source, "monitor_failed")
@@ -543,9 +543,9 @@ def gaps(native: Path, series: Series, phases: Phases) -> Iterator[Reading]:
         yield gap("process_tree", "shared_worker", "collection", when=end.get("finished_at"))
         if not end:
             yield gap("process_tree", "interrupted_collection")
-        if not (native / "prepared-occupancy.json").is_file():
+        if not regular(native / "prepared-occupancy.json"):
             yield gap("trial_files", "missing_scan", "preparation")
-        if not (native / "final-occupancy.json").is_file():
+        if not regular(native / "final-occupancy.json"):
             yield gap("trial_files", "missing_scan", "collection")
 
 

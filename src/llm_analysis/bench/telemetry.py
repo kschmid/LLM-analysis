@@ -9,11 +9,12 @@ from ..planning import Job
 from ..protocols import Result
 from ..resources import Observation
 from . import accounting
+from .evidence import matching
 
 
 def usage(path: Path) -> dict[str, Any]:
     rows = []
-    for number, file in enumerate(sorted((path / "requests").glob("*.json")), 1):
+    for number, file in enumerate(sorted(matching(path / "requests", "*.json")), 1):
         row = read_json(file)
         if row.get("call") != number:
             raise IntegrityError("Incomplete inference request sequence")
@@ -111,7 +112,7 @@ class ContainerLog:
 
 def containers(path: Path) -> accounting.Series:
     result = {}
-    for file in sorted((path / "containers").glob("*.jsonl")):
+    for file in sorted(matching(path / "containers", "*.jsonl")):
         rows = ContainerLog(file)
         if next(iter(rows), None) is not None:
             result[file.stem] = rows
