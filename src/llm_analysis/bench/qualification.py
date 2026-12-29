@@ -1,6 +1,7 @@
 """Verify independent installations and publish capabilities to admission."""
 
 import tempfile
+import time
 from pathlib import Path
 
 from ..artifacts import DatasetCache
@@ -8,8 +9,8 @@ from ..config import Amount, Requirements, Worker
 from ..execution import local_usage
 from ..files import CoreError, Invalid
 from ..installation import Workspace
-from ..resources import Sample, zero
-from . import host, images, ownership, prepare
+from ..resources import Sample, total, zero
+from . import host, images, ownership, prepare, sampling
 from .dependencies import require_adapter
 from .models import Locked
 
@@ -50,13 +51,18 @@ class Qualification:
         self.ready: dict[str, dict[str, set[str]]] = {}
         self.problems: dict[str, str] = {}
         self.missing: dict[str, dict[str, str]] = {}
-        self.measured: dict[str, Amount] = {}
-        self.local = local_usage(root, self.tracked)
+        self.measured: dict[str, tuple[float, Amount]] = {}
+        self.executing: dict[str, str] = {}
+        self.meters: dict[str, sampling.Meter] = {}
+        self.local = local_usage(
+            root,
+            pressure=workspace.resources.pressure,
+            attributed_cpu=lambda: sampling.attributed_cpu(self.meters),
+        )
 
-    def tracked(self) -> Amount:
-        from ..resources import total
-
-        return total(self.measured.copy().values()) if self.measured else zero()
+    def concurrency(self, endpoint: str) -> dict[str, int]:
+        active = list(self.executing.values())
+        return {"worker_jobs": len(active), "worker_endpoint_jobs": active.count(endpoint)}
 
     def verify(self) -> None:
         providers: dict[tuple[int, int] | Path, set[str]] = {}
@@ -112,6 +118,42 @@ class Qualification:
 
     def sample(self, worker: Worker, *, preview: bool = False) -> Sample:
         result = Sample(used=zero()) if preview else self.local(worker)
+        if not preview and self.meters:
+            # A write between the initial host reading and a trial scan
+            # must not produce credit against unrelated host consumption.
+            before = result
+            meters = self.meters.copy()
+            prior = self.measured.copy()
+            files = sampling.private_files(self.root, self.meters)
+            memory = {key: meter.private_memory() for key, meter in meters.items() if key in prior}
+            result = self.local(worker)
+            disk = sampling.live_disk(self.root, self.meters, files)
+            for key in memory:
+                memory[key] = min(memory[key], meters[key].private_memory())
+            for dimension in ("memory_mib", "disk_mib"):
+                if getattr(before.used, dimension) > getattr(result.used, dimension):
+                    setattr(result.used, dimension, getattr(before.used, dimension))
+                    if result.measured and before.measured:
+                        setattr(result.measured, dimension, getattr(before.measured, dimension))
+            if before.stale or (before.pressure and not result.pressure):
+                result.pressure_report = before.pressure_report
+            result.stale |= before.stale
+            result.pressure |= before.pressure
+            stamp = time.monotonic()
+            cpu = result.managed_attempts or {}
+            result.managed_attempts = {
+                key: Amount(
+                    cpu_vcpu=cpu.get(key, zero()).cpu_vcpu,
+                    memory_mib=min(value.memory_mib, memory.get(key, 0)),
+                    disk_mib=disk.get(key, 0),
+                )
+                for key, (when, value) in prior.items()
+                if key in meters and self.meters.get(key) is meters[key] and 0 <= stamp - when < 1.0
+            }
+            result.managed = total(result.managed_attempts.values())
+        elif not preview:
+            result.managed_attempts = {}
+            result.managed = zero()
         result.absent = self.missing.copy()
         result.qualification_errors = self.problems.copy()
         for key, platforms in self.ready.copy().items():

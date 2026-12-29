@@ -7,13 +7,24 @@ not a general sandbox for untrusted host applications.
 import asyncio
 import contextlib
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import h11
 
-from ..files import IntegrityError, Invalid, canonical, file_digest, loads, mkdir, now, write_json
+from ..files import (
+    IntegrityError,
+    Invalid,
+    canonical,
+    file_digest,
+    joined,
+    loads,
+    mkdir,
+    now,
+    write_json,
+)
 from ..monitoring import Activity
 from . import loca, network
 from .models import Manifest, Unit
@@ -41,7 +52,9 @@ class Guard:
         self.manifest = manifest
         self.projects: dict[str, str] = {}
         self.containers: dict[str, Container] = {}
-        self.samples: dict[str, list[dict]] = {}
+        self.samples: dict[str, dict] = {}
+        self.sampling = asyncio.Lock()
+        self.concurrency: Callable[[], dict[str, int]] = dict
         self.events: list[dict[str, Any]] = []
         self.denied: list[str] = []
         self.allowed = {manifest.images[key].id for key in unit.images.values()}
@@ -197,7 +210,9 @@ class Guard:
         request["HostConfig"] = cfg
         return role
 
-    def authorize(self, method: str, path: str, body: bytes) -> tuple[bytes, str | None]:
+    def authorize(
+        self, method: str, path: str, body: bytes, evidence: dict[str, Any] | None = None
+    ) -> tuple[bytes, str | None]:
         if method in {"GET", "HEAD"} and re.fullmatch(
             r"/(?:_ping|version|info|events|system/df|containers/[^/]+(?:/(?:json|logs|archive|changes|stats|top))?|images/.+|networks(?:/[^/]+)?|volumes(?:/[^/]+)?|exec/[^/]+/json|distribution/[^/]+/json)",
             path,
@@ -229,6 +244,8 @@ class Guard:
                 raise Invalid("Global Docker operations are forbidden")
             obj = object_info("container", name, self.owner)
             role = obj["Config"]["Labels"][ROLE]
+            if evidence is not None and (method == "DELETE" or action in ("stop", "kill")):
+                evidence["container"] = obj["Id"]
             if (
                 (method == "PUT" and action == "archive")
                 or (method == "POST" and action not in (None, "archive"))
@@ -254,29 +271,51 @@ class Guard:
         self.events.append(raw)
         write_json(self.store / "docker" / f"{len(self.events):06}.json", raw, replace=False)
 
-    def sample(self, item: Container) -> None:
-        try:
-            current = item.sample()
-        except Invalid:
-            self.record({"at": now(), "blocked": "unverified_cgroup", "affected": item.role})
-            raise
-        series = self.samples.setdefault(item.id, [])
-        series.append(current)
+    def _capture(self, item: Container, closing: bool, counts: dict[str, int]) -> dict:
+        current = item.sample()
+        current.update(counts)
+        current["closing"] = closing
+        current["domain"] = (
+            self.projects.get(item.project or "")
+            if item.role.startswith("infrastructure/")
+            else item.role.split("/")[0]
+        )
         path = self.store / "containers" / (item.id + ".jsonl")
         mkdir(path.parent)
         with path.open("ab") as log:
             log.write(canonical(current) + b"\n")
-        if (
-            self.manifest.recipe.evalscope
-            and item.role == "agent/main"
-            and current["events"].get("oom_kill")
-        ):
-            self.episode_oom.set()
+        return current
 
-    def observe(self) -> None:
-        for item in list(self.containers.values()):
+    async def sample(self, item: Container, *, closing: bool = False) -> None:
+        async with self.sampling:
             try:
-                self.sample(item)
+                current = await joined(self._capture, item, closing, self.concurrency())
+            except Invalid:
+                self.record(
+                    {
+                        "at": now(),
+                        "blocked": "unverified_cgroup",
+                        "affected": item.role,
+                        "container": item.id,
+                        "domain": self.projects.get(item.project or ""),
+                    }
+                )
+                raise
+            # Keep only the live reading. The append-only journal owns history.
+            self.samples[item.id] = current
+            if (
+                self.manifest.recipe.evalscope
+                and item.role == "agent/main"
+                and current["events"].get("oom_kill")
+            ):
+                self.episode_oom.set()
+
+    async def observe(self, *, closing: bool = False, ident: str | None = None) -> None:
+        for item in list(self.containers.values()):
+            if ident is not None and item.id != ident:
+                continue
+            try:
+                await self.sample(item, closing=closing)
             except FileNotFoundError:
                 # A stopped container can lose its scope before the next sample.
                 self.containers.pop(item.id, None)
@@ -298,8 +337,8 @@ class Guard:
 
     async def monitor(self) -> None:
         while not self.denied:
-            self.observe()
-            await asyncio.sleep(1)
+            await self.observe()
+            await asyncio.sleep(0.25)
 
     async def handle(self, peer: Peer, request: h11.Request, body: bytes) -> None:
         path = split(request.target)
@@ -310,8 +349,12 @@ class Guard:
                 async with self.create_lock:
                     content, role = await asyncio.to_thread(self.authorize, method, path, body)
             else:
-                content, role = await asyncio.to_thread(self.authorize, method, path, body)
+                content, role = await asyncio.to_thread(self.authorize, method, path, body, item)
             item["role"] = role or ""
+            if role and (
+                method == "DELETE" or (method == "POST" and path.endswith(("/stop", "/kill")))
+            ):
+                await self.observe(closing=True, ident=item["container"])
             if self.manifest.recipe.evalscope and role == "verifier/main":
                 if method == "PUT" and path.endswith("/archive"):
                     from .enclave import upload
@@ -423,7 +466,7 @@ class Guard:
                 container = await asyncio.to_thread(
                     started, path.split("/")[2], self.owner, self.allowed
                 )
-                self.sample(container)
+                await self.sample(container)
                 self.containers[container.id] = container
                 if self.activity and container.role.split("/")[0] in ("agent", "verifier"):
                     self.activity.mark(container.role.split("/")[0], "container")

@@ -577,6 +577,8 @@ def test_late_oom_no_swap_and_cpu_reset_even_when_ungraded(native):
                     phase="agent",
                     component="agent",
                     reliable=True,
+                    eligible=["cpu_vcpu", "memory_mib"],
+                    sample_count=10,
                     peak=Limits(cpu_vcpu=0.1, memory_mib=2),
                 )
             ],
@@ -872,3 +874,234 @@ def test_disputed_report_preserves_only_attributable_items(native, event):
     assert all(
         item.get("grade_validity") == "valid" and item["score"] == 0 for item in record.items
     )
+
+
+@pytest.mark.parametrize("cut", ["empty", "short", "failed", "normal"])
+def test_verify_rebuilds_csv_and_preserves_partial_metrics_beside_zero(native, cut):
+    import csv
+
+    from llm_analysis import resource_log
+    from llm_analysis.bench import sampling
+    from llm_analysis.files import file_digest
+    from llm_analysis.storage import verify
+
+    _runner, work, _, make, pid = native
+    stage(native)
+    app = work.native / "application-resources.jsonl"
+    if cut != "empty":
+        sampling.record(
+            work.native,
+            "application-resources",
+            {
+                "timestamp": "2026-01-01T10:10:00+00:00",
+                "host_pressure": {},
+                "processes": 3,
+                "worker_jobs": 4,
+                "worker_endpoint_jobs": 1,
+                "resident_bytes": 140 << 20,
+                "unique_bytes": 80 << 20,
+                "cpu_usec": 220000,
+            },
+        )
+    if cut in ("empty", "short"):
+        with app.open("ab") as stream:
+            stream.write(b'{"cpu_')
+    if cut == "failed":
+        write_json(work.native / "end.json", {"monitor_failures": ["process_tree"], "exit_code": 0})
+    with make().ownership() as engine:
+        folder = engine.archive.folder(pid)
+        assert verify(folder).status == "completed"
+        leaf = folder / "native" / work.job.id / work.active.id
+        assert read_json(leaf / "index.json")["result"]["score"] == 0
+        data = list(resource_log.records(leaf))
+        assert read_json(leaf / "index.json")["resource_samples"]["rows"] == len(data)
+        with (folder / "resources.csv").open(newline="") as s:
+            rows = list(csv.DictReader(s))
+        assert len(rows) == len(data) + 1
+        assert all(r["job_id"] == work.job.id and r["attempt_id"] == work.active.id for r in rows)
+        gaps = {
+            r["coverage"]
+            for r in rows
+            if r["source"] == "process_tree" and r["record_kind"] == "gap"
+        }
+        assert ("interrupted_journal" in gaps) == (cut in ("empty", "short"))
+        assert ("monitor_failed" in gaps) == (cut == "failed")
+        if cut != "empty":
+            (r,) = [
+                r for r in rows if r["source"] == "process_tree" and r["record_kind"] == "sample"
+            ]
+            assert r["resident_mib"] == "140" and r["unique_mib"] == "80" and r["memory_mib"] == ""
+            assert r["worker_jobs"] == "4" and r["worker_endpoint_jobs"] == "1"
+            assert not r["cpu_vcpu"]
+    manifest = read_json(folder / "manifest.json")
+    csv_path = folder / "resources.csv"
+    csv_path.write_text(csv_path.read_text().splitlines()[0] + "\n")
+    manifest["files"]["resources.csv"] = file_digest(csv_path)
+    write_json(folder / "manifest.json", manifest)
+    with pytest.raises(IntegrityError, match="Resource CSV"):
+        verify(folder)
+
+
+def test_second_cancel_waits_for_monitor_and_records_failed_reading(native, monkeypatch):
+    from llm_analysis.bench import sampling
+
+    runner, work, *_ = native
+    started = asyncio.Event()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    done = []
+
+    class Process:
+        returncode = None
+
+        def kill(self):
+            self.returncode = -9
+
+        async def wait(self):
+            if self.returncode is None:
+                await asyncio.Future()
+            return self.returncode
+
+    async def create(*a, **kw):
+        return Process()
+
+    async def monitor(*a):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            entered.set()
+            await release.wait()
+            assert runner.scratch(work.active).is_dir()
+            done.append("joined")
+
+    async def sensor(*a):
+        raise OSError("private-worker-path")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    monkeypatch.setattr(sampling, "track", monitor)
+    monkeypatch.setattr(sampling, "disk", sensor)
+
+    async def run():
+        task = asyncio.create_task(runner(work))
+        async with asyncio.timeout(10):
+            await started.wait()
+            task.cancel()
+            await entered.wait()
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            release.set()
+            return await task
+
+    outcome = asyncio.run(run())
+    assert done == ["joined"] and outcome.result.category == "operator_interruption"
+    end = read_json(work.native / "end.json")
+    assert end["monitor_failures"] == ["trial_files"] and "private-worker-path" not in str(end)
+    assert not runner.scratch(work.active).exists()
+
+
+@pytest.mark.parametrize(
+    "stage_to_cancel", ["exit_relay", "close_client", "exit_guard", "verify_network"]
+)
+def test_cancelling_again_during_teardown_preserves_application_and_guard_errors(
+    native, monkeypatch, stage_to_cancel
+):
+    from types import SimpleNamespace
+
+    from llm_analysis.bench import runner as adapter
+    from llm_analysis.bench import sampling
+
+    runner, work, *_ = native
+    running = asyncio.Event()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    final = []
+
+    async def close(stage):
+        if stage == stage_to_cancel:
+            entered.set()
+            await release.wait()
+        final.append(stage)
+
+    class Socket:
+        def __init__(self, name):
+            self.name = name
+            self.failures = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            await close(self.name)
+
+    class Process:
+        returncode = None
+
+        def kill(self):
+            self.returncode = -9
+
+        async def wait(self):
+            if self.returncode is None:
+                running.set()
+                await asyncio.Future()
+            return self.returncode
+
+    async def create(*a, **kw):
+        journal_requests(work.native, work)
+        emit_evalscope(kw["cwd"])
+        return Process()
+
+    async def monitor(*a):
+        await asyncio.Future()
+
+    async def observe(**kw):
+        return None
+
+    relay = SimpleNamespace(
+        client=SimpleNamespace(close=lambda: close("close_client")),
+        socket=Socket("exit_relay"),
+        faults=["unsupported_route"],
+    )
+    guard = SimpleNamespace(
+        socket=Socket("exit_guard"),
+        denied=["unverified_cgroup"],
+        verify_network=lambda: close("verify_network"),
+        monitor=monitor,
+        observe=observe,
+    )
+    execute = runner.execute
+
+    async def sandboxed(work, manifest, *args):
+        return await execute(work, manifest.model_copy(update={"images": {"stub": True}}), *args)
+
+    monkeypatch.setattr(runner, "execute", sandboxed)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    monkeypatch.setattr(adapter, "Relay", lambda *a, **kw: relay)
+    monkeypatch.setattr(adapter, "Guard", lambda *a, **kw: guard)
+    monkeypatch.setattr(sampling, "track", monitor)
+    monkeypatch.setattr(sampling, "disk", monitor)
+
+    async def run():
+        task = asyncio.create_task(runner(work))
+        async with asyncio.timeout(10):
+            await running.wait()
+            task.cancel()
+            await entered.wait()
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            release.set()
+            return await task
+
+    outcome = asyncio.run(run())
+    assert final == ["exit_guard", "exit_relay", "close_client", "verify_network"]
+    record = read_json(work.native / "end.json")
+    assert record["model_failures"] == ["unsupported_route"] and record["docker_failures"] == [
+        "unverified_cgroup"
+    ]
+    assert (
+        outcome.result.grade_validity == "ungraded"
+        and outcome.result.category == "operator_interruption"
+    )
+    assert outcome.result.score is None

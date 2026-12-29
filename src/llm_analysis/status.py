@@ -334,8 +334,11 @@ def _workers(engine: Scheduler, stamp: str) -> list[dict]:
     info = []
     for worker in engine.workspace.workers.values():
         sample = engine.last_samples.get(worker.id)
-        held = reserved([a.claim for a in engine.running if a.claim.worker == worker.id])
-        free = remaining(worker, engine.workspace.resources, held, sample) if sample else None
+        claims = [a.claim for a in engine.running if a.claim.worker == worker.id]
+        held = reserved(claims)
+        free = (
+            remaining(worker, engine.workspace.resources, held, sample, claims) if sample else None
+        )
         margin = headroom(engine.workspace.resources, worker)
         stamp_sample = sample.sampled_at if sample else None
         stale = (
@@ -357,6 +360,9 @@ def _workers(engine: Scheduler, stamp: str) -> list[dict]:
             "instance": sample.agent.instance if sample and sample.agent else None,
             "transport": "ssh" if worker.id in engine.workspace.remotes else "local",
             "pressure": sample.pressure if sample and not stale else None,
+            "pressure_report": sample.pressure_report.model_dump()
+            if sample and sample.pressure_report
+            else None,
             "sampled_at": stamp_sample,
             "stale": stale,
             "scope": "worker",

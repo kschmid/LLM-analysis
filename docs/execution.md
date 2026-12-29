@@ -54,7 +54,7 @@ Each native invocation needs a fresh working tree. Admission reserves the framew
 
 - `results.csv` records scheduled attempts, including retries, valid zeros and references to prior observations. `items.csv` records native samples on attempts with an initialization record. A reused job links to its source run instead of generating extra sample observations.
 - `native/JOB/ATTEMPT/` contains the external application's output, a verified initialization manifest, bound settings, request journal and normalized index. For a single-turn EvalScope task, the adapter checks sample IDs, prepared inputs, targets and attributable requests before importing the official report. A Harbor grade requires its own trial identity and valid native reward. A missing aggregate stays unavailable.
-- `resources.csv` records component observations for attributable container measurements. `containers/` contains the raw cgroup series, including the enforcing ancestor and the child's own swap limit. OOM events invalidate memory calibration.
+- `resources.csv` records [reservations, timed samples, peaks and gaps](resources.md) for the application, containers and trial files. `containers/` contains the raw cgroup series, including the enforcing ancestor and the child's own swap limit. OOM events invalidate memory calibration.
 - Use `llm-analysis verify local/archive/RUN_ID` before moving evidence or comparing it. The data directory can contain prompts, user content and outputs. Protect it as private application data.
 
 ## EvalScope grading

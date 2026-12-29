@@ -35,7 +35,11 @@ class Execution:
 
             self.base = base_runner.BaseRunner(workspace, root)
         self.native: NativeRunner | None = None
-        self.usage: Usage = simulated_usage if self.fixture else local_usage(root)
+        self.usage: Usage = (
+            simulated_usage
+            if self.fixture
+            else local_usage(root, pressure=workspace.resources.pressure)
+        )
         if not self.fixture and set(workspace.definitions) - set(workspace.prepared) - {BASE}:
             raise Invalid("Prepare the external applications before starting the scheduler")
         if local and any(venv for _, venv in workspace.prepared.values()):
@@ -70,13 +74,19 @@ class Execution:
     async def __call__(self, work: Work) -> Outcome:
         if self.fixture:
             return await self.fixture(work)
-        if work.job.benchmark == BASE:
-            if not self.base:
-                raise Invalid("No matching measurement profile")
-            return await self.base(work)
-        if not self.native:
-            raise Invalid("No matching application manifest")
-        return await self.native(work)
+        if self.native:
+            self.native.runtime.executing[work.active.id] = work.profile.id
+        try:
+            if work.job.benchmark == BASE:
+                if not self.base:
+                    raise Invalid("No matching measurement profile")
+                return await self.base(work)
+            if not self.native:
+                raise Invalid("No matching application manifest")
+            return await self.native(work)
+        finally:
+            if self.native:
+                self.native.runtime.executing.pop(work.active.id, None)
 
 
 def application(workspace: Workspace, root: Path) -> SchedulerService:

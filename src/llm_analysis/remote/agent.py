@@ -280,6 +280,7 @@ class Agent:
         ignore = {"entry", "id", "repetition", "sources"}
         if (
             launch.active.runtime != runtime()
+            or (job.staging_mib and claim.assigned_attempt != launch.active.id)
             or launch.system_sha256 != digest(spec.system)
             or launch.protocol_sha256 != digest(protocol.model_dump())
             or job.model_dump(exclude=ignore) != expected.model_dump(exclude=ignore)

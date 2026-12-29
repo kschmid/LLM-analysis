@@ -906,8 +906,12 @@ def test_confirmed_oom_takes_precedence_over_a_missing_tool(tmp_path, case):
 
     m, u = case
     guard = Guard("o", tmp_path, tmp_path, m, u)
-    guard.sample(
-        SimpleNamespace(id="abc", role="agent/main", sample=lambda: {"events": {"oom_kill": 1}})
+    import asyncio
+
+    asyncio.run(
+        guard.sample(
+            SimpleNamespace(id="abc", role="agent/main", sample=lambda: {"events": {"oom_kill": 1}})
+        )
     )
     assert guard.episode_oom.is_set()
     result = collect.classify(

@@ -167,3 +167,15 @@ On one macOS host we ran two previews and three submissions against six syntheti
 An installed macOS wheel submitted three synthetic tasks over SSH to an isolated Linux worker. Unmodified EvalScope and Harbor returned three valid grades, the archive verified across 478 files, and no trial containers or outstanding worker attempts remained. With the mock endpoint shut down, another submission reused all three grades and the global CSV still contained three original rows. A paused 0.7.1 plan resumed with both grades verified.
 
 All 1,433 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 156 selected tests. Ruff, mypy, source distribution, wheel, schemas and documentation checks passed.
+
+## Worker resource accounting 0.7.3
+
+Four independent passes reviewed [measurement and admission](resources.md) against the benchmark resource, storage and monitoring requirements. The [worker regressions](../tests/test_native_accounting.py) reproduce simultaneous CPU bursts split at a verifier boundary and at early container startup. Two 2-vCPU services originally led to reservations below 2.8 vCPUs. The repaired cases reserve 5.35 and 5.2 vCPUs respectively, including the first case's additional API allowance.
+
+The reviewer measured three further failure modes. A second cancellation during client shutdown lost a policy error and produced a false zero. A delayed CPU read credited 1 vCPU for one third of a CPU of work. A private file appearing and disappearing between host samples yielded 8 MiB of unwarranted disk credit. The [teardown tests](../tests/test_native_execution.py) preserve the ungraded verdict. The corrected accounting uses the full CPU interval, matches stable files across the host reading and checks current RAM against the supervisor sample. A steady 8 MiB file still earns its credit. The last review passed 276 selected checks and 11 independent probes.
+
+Journal replay now bounds memory for normal records and torn tails. A 14,000-row independent check used about 53 KB of Python allocations while reading. The 8 MiB torn tail used under 300 KB. Sparse or inconsistent measurements cannot justify a lower reservation. The archive preserves explicit gaps alongside a verified native zero and rejects a rewritten resource table even after its file digest is refreshed.
+
+The installed wheel coordinated three synthetic Harbor and EvalScope jobs over SSH to a Linux worker. It verified 493 archived files, including 401 timed readings, and reused all three grades with the mock model stopped. A paused 0.7.2 plan resumed with both grades verified. Earlier published archives passed reconstruction of their original resource columns.
+
+A separate isolated Linux run verified seven grades, including one zero, and 1,120 files. Its 1,089 timed readings covered containers, process trees, trial files and writable layers. Fourteen gaps remained explicit. All 1,516 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. The ARM64 emulator passed 230 focused tests. Ruff, mypy, documentation, schemas, the source distribution and the installed wheel passed.

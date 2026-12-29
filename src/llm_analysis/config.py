@@ -473,8 +473,21 @@ class Headroom(Schema):
     disk_percent: Annotated[float, Field(ge=0, lt=100)]
 
 
+PressureThreshold = Annotated[float, Field(gt=0, le=100)]
+
+
+class PressurePolicy(Schema):
+    cpu_some_percent: PressureThreshold | None = 90.0
+    memory_full_percent: PressureThreshold | None = 10.0
+    io_full_percent: PressureThreshold | None = 20.0
+    require_metrics: bool = False
+
+
 class Resources(Versioned):
     headroom: Headroom
+    pressure: PressurePolicy = Field(
+        default_factory=PressurePolicy, exclude_if=lambda p: p == PressurePolicy()
+    )
     measurement_factor: Annotated[float, Field(ge=1)] = 1.3
     minimum_completed_runs: Positive = 3
     reviewed_estimates: dict[Name, Limits] = Field(default_factory=dict)

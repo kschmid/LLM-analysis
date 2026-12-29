@@ -1,11 +1,13 @@
 """Prove container ownership and enforced limits. Never prune the host."""
 
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ..files import IntegrityError, Invalid, digest, loads, now
+from . import counters
 from .images import docker
 
 OWNER = "org.llm-analysis.attempt"
@@ -56,6 +58,8 @@ class Container:
     image: str
     cpu: float | None
     root: Path = CGROOT
+    project: str | None = None
+    started_at: str | None = None
 
     def sample(self) -> dict[str, Any]:
         require_slice(self.root)
@@ -70,8 +74,13 @@ class Container:
             or (self.cpu is not None and (cpu is None or abs(cpu - self.cpu) > 0.001))
         ):
             raise Invalid("The actual CPU, memory or swap policy differs from the trial")
+        stamp = now()
+        monotonic = time.monotonic_ns()
+        usage = fields(path / "cpu.stat")
         return {
-            "timestamp": now(),
+            "timestamp": stamp,
+            "monotonic_ns": monotonic,
+            "started_at": self.started_at,
             "container": self.id,
             "role": self.role,
             "image": self.image,
@@ -87,8 +96,10 @@ class Container:
             if (path / "memory.stat").exists()
             else 0,
             "memory_peak_bytes": int((path / "memory.peak").read_text()),
-            "cpu_usec": fields(path / "cpu.stat")["usage_usec"],
-            "throttled_usec": fields(path / "cpu.stat").get("throttled_usec"),
+            "cpu_usec": usage["usage_usec"],
+            "throttled_usec": usage.get("throttled_usec"),
+            "nr_throttled": usage.get("nr_throttled"),
+            **counters.optional(path),
             "events": fields(path / "memory.events"),
         }
 
@@ -133,6 +144,8 @@ def started(ident: str, owner: str, images: set[str]) -> Container:
         cfg["Memory"] or None,
         data["Image"],
         cpu_limit(cfg),
+        project=data["Config"]["Labels"].get("com.docker.compose.project"),
+        started_at=data["State"].get("StartedAt"),
     )
 
 

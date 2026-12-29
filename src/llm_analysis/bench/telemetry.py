@@ -1,16 +1,14 @@
 """Read the same journal before and after a restart. Missing readings stay unknown."""
 
-import math
-from datetime import datetime
-from itertools import pairwise
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from ..config import Limits
 from ..files import IntegrityError, loads, read_json
 from ..planning import Job
 from ..protocols import Result
 from ..resources import Observation
+from . import accounting
 
 
 def usage(path: Path) -> dict[str, Any]:
@@ -86,85 +84,78 @@ def issue(job: Job, summary: dict, *, harbor: bool) -> Result | None:
     return None
 
 
-def containers(path: Path) -> dict[str, list[dict]]:
+class ContainerLog:
+    """Replay a verified container journal one sample at a time."""
+
+    def __init__(self, file: Path):
+        self.file = file
+
+    def __iter__(self) -> Iterator[dict]:
+        last = None
+        for line in accounting.lines(self.file):
+            if not line.endswith(b"\n"):
+                if last is not None:
+                    last["truncated"] = True
+                break
+            row = loads(line)
+            if row["container"] != self.file.stem or (
+                last is not None and row["role"] != last["role"]
+            ):
+                raise IntegrityError("Container journal identity changed")
+            if last is not None:
+                yield last
+            last = row
+        if last is not None:
+            yield last
+
+
+def containers(path: Path) -> accounting.Series:
     result = {}
     for file in sorted((path / "containers").glob("*.jsonl")):
-        with file.open("rb") as stream:
-            rows = [loads(line) for line in stream if line.endswith(b"\n")]
-        if not rows or any(
-            row["container"] != file.stem or row["role"] != rows[0]["role"] for row in rows
-        ):
-            raise IntegrityError("Container journal identity changed")
-        result[rows[0]["container"]] = rows
+        rows = ContainerLog(file)
+        if next(iter(rows), None) is not None:
+            result[file.stem] = rows
+        # An empty or torn first sample cannot prove cgroup policy.
+        # check_sandboxes retains the failed attempt for review.
     return result
 
 
-def observations(job: Job, series: dict[str, list[dict]], *, complete: bool) -> list[Observation]:
-    result = []
-    for rows in series.values():
-        role = rows[0]["role"]
-        if role.startswith("infrastructure/"):
-            continue
-        origin, name = role.split("/", 1)
-        key = origin if name == "main" else origin + "-" + name
-        cpu = []
-        intervals = []
-        for a, b in pairwise(rows):
-            interval = (
-                datetime.fromisoformat(b["timestamp"]) - datetime.fromisoformat(a["timestamp"])
-            ).total_seconds()
-            if interval >= 0.1:
-                intervals.append(interval)
-                cpu.append((b["cpu_usec"] - a["cpu_usec"]) / 1e6 / interval)
-        peak = max(r["memory_peak_bytes"] for r in rows)
-        capacity = max(cpu, default=0)
-        throttling = rows[-1].get("throttled_usec")
-        oom = max(r["events"].get(field, 0) for r in rows for field in ("oom", "oom_kill"))
-        for phase, components in job.requirements.phases.items():
-            if not any(c.id == key for c in components):
-                continue
-            result.append(
-                Observation(
-                    phase=phase,
-                    component=key,
-                    peak=Limits(
-                        cpu_vcpu=capacity if capacity > 0 and max(intervals) <= 2 else None,
-                        memory_mib=math.ceil(peak / 1048576) if peak else None,
-                    ),
-                    resident_mib=math.ceil(peak / 1048576),
-                    interval_seconds=max(intervals, default=None),
-                    sampled_at=rows[-1]["timestamp"],
-                    reliable=complete and len(rows) > 1,
-                    swap_mib=math.ceil(max(r["swap_bytes"] for r in rows) / 1048576),
-                    oom_events=oom,
-                    cpu_throttled_seconds=throttling / 1e6 if throttling is not None else None,
-                )
-            )
-    return result
+def observations(job: Job, series: accounting.Series, *, complete: bool) -> list[Observation]:
+    return accounting.summaries(job, series, complete=complete)
 
 
-def impairments(job: Job, states: list[dict], blocked: list[dict]) -> list[Observation]:
+def impairments(
+    job: Job, states: list[dict], blocked: list[dict], series: accounting.Series | None = None
+) -> list[Observation]:
     """Pressure during shutdown can outlive the cgroup's last readable sample."""
-    oom = {row["role"] for row in states if row["oom"]}
-    unknown = {row["affected"] for row in blocked if row.get("affected")}
+
+    def affected(row: dict, role: str) -> set[str]:
+        if not role.startswith("infrastructure/"):
+            return {accounting.binding({"role": role})[1]}
+        origin = (series or {}).get(row.get("container") or row.get("id", ""))
+        domain = row.get("domain")
+        if origin:
+            domain = accounting.binding(accounting.first(origin))[0]
+        if domain in ("agent", "verifier"):
+            return {domain + "-network"}
+        return {name + "-network" for name in job.requirements.phases}
+
+    oom = {key for row in states if row["oom"] for key in affected(row, row["role"])}
+    unknown = {
+        key for row in blocked if row.get("affected") for key in affected(row, row["affected"])
+    }
     result = []
-    for role in sorted(oom | unknown):
-        domain, service = role.split("/", 1)
-        if domain == "infrastructure":
-            keys = {name + "-network" for name in job.requirements.phases}
-        else:
-            keys = {domain if service == "main" else domain + "-" + service}
-        for phase, components in job.requirements.phases.items():
-            for component in components:
-                if component.id in keys:
-                    result.append(
-                        Observation(
-                            phase=phase,
-                            component=component.id,
-                            impaired=["memory_mib", "cpu_vcpu"]
-                            if role in unknown
-                            else ["memory_mib"],
-                            oom_events=1 if role in oom else None,
-                        )
+    for phase, components in job.requirements.phases.items():
+        for component in components:
+            if component.id in oom | unknown:
+                result.append(
+                    Observation(
+                        phase=phase,
+                        component=component.id,
+                        impaired=["memory_mib", "cpu_vcpu"]
+                        if component.id in unknown
+                        else ["memory_mib"],
+                        oom_events=1 if component.id in oom else None,
                     )
+                )
     return result

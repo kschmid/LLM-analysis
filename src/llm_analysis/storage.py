@@ -13,7 +13,7 @@ from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import Any, Literal
 
-from . import __version__
+from . import __version__, resource_log
 from .config import Name, Storage, Text, Versioned
 from .files import (
     Conflict,
@@ -112,7 +112,12 @@ RESOURCE_FIELDS = [
     "runner_cpu_vcpu",
     "runner_memory_mib",
     "runner_disk_mib",
+    "record_kind",
+    "eligible",
+    "sample_count",
+    "coverage",
 ]
+RESOURCE_FIELDS += [key for key in resource_log.Reading.model_fields if key not in RESOURCE_FIELDS]
 
 
 class Manifest(Versioned):
@@ -190,13 +195,80 @@ def _rows(spec: Resolved, job: Job, receipt: Receipt, retry: bool) -> tuple[dict
         {
             **common,
             **reservation,
-            **obs.model_dump(exclude={"peak", "impaired"}),
+            "record_kind": "sizing",
+            "eligible": ",".join(obs.eligible) if obs.eligible is not None else None,
+            **obs.model_dump(exclude={"peak", "impaired", "eligible"}),
             **obs.peak.model_dump(),
             "impaired": ",".join(sorted(obs.affected())),
         }
         for obs in receipt.observations
     ]
-    return row, resources or [{**common, **reservation}]
+    return row, resources or [{**common, **reservation, "record_kind": "reservation"}]
+
+
+def resource_rows(
+    path: Path, resources: list[dict], journals: set[tuple[str, str]]
+) -> Iterator[dict]:
+    pending = journals.copy()
+    for row in resources:
+        yield row
+        key = row["job_id"], row["attempt_id"]
+        if key in pending:
+            pending.remove(key)
+            context = {
+                k: row[k]
+                for k in [
+                    "job_id",
+                    "attempt_id",
+                    "worker",
+                    "started_at",
+                    "finished_at",
+                    "reserved_cpu_vcpu",
+                    "reserved_memory_mib",
+                    "reserved_disk_mib",
+                    "runner_cpu_vcpu",
+                    "runner_memory_mib",
+                    "runner_disk_mib",
+                    "worker_jobs_at_start",
+                    "endpoint_streams_at_start",
+                ]
+            }
+            native = path / "native" / key[0] / key[1]
+            count = 0
+            for reading in resource_log.records(native):
+                yield {**context, **reading}
+                count += 1
+            if read_json(native / "index.json").get("resource_samples") != {
+                "file": resource_log.FILE,
+                "rows": count,
+            }:
+                raise IntegrityError("Resource sample count differs from the native index")
+    if pending:
+        raise IntegrityError("Resource journal lacks an attempt")
+
+
+def resource_csv(
+    path: Path, resources: list[dict], journals: set[tuple[str, str]], *, legacy: bool = False
+) -> Iterator[bytes]:
+    fields = RESOURCE_FIELDS[: RESOURCE_FIELDS.index("record_kind")] if legacy else RESOURCE_FIELDS
+    out = io.StringIO(newline="")
+    writer = csv.DictWriter(
+        out, fieldnames=fields, lineterminator="\n", extrasaction="ignore" if legacy else "raise"
+    )
+    writer.writeheader()
+    for row in resource_rows(path, resources, journals):
+        writer.writerow(row)
+        if out.tell() >= 65536:
+            yield out.getvalue().encode()
+            out.seek(0)
+            out.truncate(0)
+    yield out.getvalue().encode()
+
+
+def write_resources(path: Path, resources: list[dict], journals: set[tuple[str, str]]) -> None:
+    """The receipt stays small. Stream the verified sample files one attempt at a time."""
+    with atomic_file(path / "resources.csv") as raw:
+        raw.writelines(resource_csv(path, resources, journals))
 
 
 ITEM_FIELDS = [
@@ -365,9 +437,13 @@ def verify(folder: Path) -> Manifest:
     if set(live.jobs) != {job.id for job in plan.jobs}:
         raise IntegrityError("Archive job list differs from the accepted plan")
     expected = {}
-    definitions = {job.id: job for job in plan.jobs}
+    resources: list[dict] = []
+    journals: set[tuple[str, str]] = set()
     native = {k: v for k, v in files.items() if k.startswith("native/")}
-    for job_id, progress in live.jobs.items():
+    # The canonical state sorts random job IDs. CSV rows follow the accepted plan.
+    for job in plan.jobs:
+        job_id = job.id
+        progress = live.jobs[job_id]
         for ref in progress.attempts:
             receipt = checked(folder / "attempts" / f"{ref.id}.json", Receipt, ref.checksum)
             ref.verify_summary(receipt)
@@ -377,8 +453,12 @@ def verify(folder: Path) -> Manifest:
             if ref.id in expected:
                 raise IntegrityError("Repeated attempt ID")
             identity = plan.effective_identity(
-                definitions[job_id], a.claim.context if a.claim.reserved_parallelism else None
+                job, a.claim.context if a.claim.reserved_parallelism else None
             )
+            _, observations = _rows(plan, job, receipt, ref.retry)
+            resources.extend(observations)
+            if job.staging_mib and resource_log.FILE in receipt.files:
+                journals.add((job.id, ref.id))
             expected[ref.id] = (
                 job_id,
                 receipt.result.grade_validity,
@@ -406,6 +486,12 @@ def verify(folder: Path) -> Manifest:
             raise IntegrityError("Archive result differs from the committed receipt")
     if expected:
         raise IntegrityError("Missing attempt rows")
+    checksum = hashlib.sha256()
+    legacy = bool(re.fullmatch(r"0\.(?:[0-6]\.\d+|7\.[012])", manifest.core_version))
+    for chunk in resource_csv(folder, resources, journals, legacy=legacy):
+        checksum.update(chunk)
+    if checksum.hexdigest() != files["resources.csv"]:
+        raise IntegrityError("Resource CSV differs from committed reservations or measurements")
     if "items.csv" in files and (folder / "items.csv").read_bytes() != csv_bytes(
         ITEM_FIELDS, list(item_rows(folder, plan, live))
     ):
@@ -736,6 +822,7 @@ class Archive:
         write_json(path / "status.json", live.model_dump())
         results: list[dict] = []
         resources: list[dict] = []
+        journals: set[tuple[str, str]] = set()
         for job in spec.jobs:
             progress = live.jobs[job.id]
             if progress.active or progress.state not in FINISHED:
@@ -770,6 +857,8 @@ class Archive:
                 row, samples = _rows(spec, job, receipt, ref.retry)
                 results.append(row)
                 resources.extend(samples)
+                if job.staging_mib and resource_log.FILE in receipt.files:
+                    journals.add((job.id, ref.id))
                 source_file = store.receipt_path(live.id, job.id, ref.id)
                 atomic_bytes(path / "attempts" / f"{ref.id}.json", source_file.read_bytes())
                 dest = path / row["evidence"]
@@ -777,7 +866,7 @@ class Archive:
                 if evidence_files(dest) != receipt.files:
                     raise IntegrityError("Native evidence changed during archival")
         atomic_bytes(path / "results.csv", csv_bytes(RESULT_FIELDS, results))
-        atomic_bytes(path / "resources.csv", csv_bytes(RESOURCE_FIELDS, resources))
+        write_resources(path, resources, journals)
         items = list(item_rows(path, spec, live))
         if items:
             atomic_bytes(path / "items.csv", csv_bytes(ITEM_FIELDS, items))

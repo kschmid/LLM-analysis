@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from .. import resource_log
 from ..execution import Outcome
 from ..files import (
     CoreError,
@@ -19,7 +20,7 @@ from ..outcomes import recover_outcome, seal
 from ..planning import Job
 from ..protocols import Result
 from ..state import Active, evidence_files
-from . import enclave, episodes, loca, network, ownership, telemetry, verdict
+from . import accounting, enclave, episodes, loca, network, ownership, telemetry, verdict
 from .attribution import verify_requests
 from .images import docker
 from .models import Locked, Manifest, Unit
@@ -47,6 +48,9 @@ def quiesce(owner: str, native: Path) -> None:
             {
                 "id": ident,
                 "role": role,
+                "started_at": state.get("StartedAt"),
+                "finished_at": state.get("FinishedAt"),
+                "restarts": info.get("RestartCount"),
                 "image": info["Image"],
                 "oom": state["OOMKilled"],
                 "exit_code": state["ExitCode"],
@@ -71,9 +75,7 @@ def preserve(scratch: Path, native: Path) -> None:
             sync_dir(scratch)
 
 
-def check_sandboxes(
-    native: Path, m: Manifest, unit: Unit, series: dict[str, list[dict]]
-) -> list[str]:
+def check_sandboxes(native: Path, m: Manifest, unit: Unit, series: accounting.Series) -> list[str]:
     issues: list[str] = []
     if not m.images:
         return issues
@@ -235,10 +237,21 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
             "latency_seconds": summary["llm_seconds"] if summary["calls"] else None,
         }
     )
-    observations = telemetry.observations(job, series, complete=selected.complete)
+    phases = accounting.Phases.resolve(job, native)
+    host = active.claim.pressure_before
+    states = read_json(native / "stopped.json")["containers"] if m.images else []
+    observations = accounting.summaries(
+        job,
+        series,
+        complete=selected.complete,
+        phases=phases,
+        pressure=host.limits if host else None,
+        disk=accounting.high_water(native),
+        stopped={entry["id"]: entry for entry in states},
+    )
+    rows = resource_log.publish(native, accounting.report(native, series, phases))
     if m.images:
-        states = read_json(native / "stopped.json")["containers"]
-        observations.extend(telemetry.impairments(job, states, blocked))
+        observations.extend(telemetry.impairments(job, states, blocked, series))
     index: dict[str, Any] = {
         "schema_version": 1,
         "framework": m.recipe.definition.provider,
@@ -259,6 +272,7 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
         "items": imported.items,
         "aggregation": imported.aggregation,
         "native_result": imported.result.model_dump(),
+        "resource_samples": {"file": resource_log.FILE, "rows": rows},
         "result": selected.model_dump(),
     }
     write_json(native / "index.json", index)
@@ -310,6 +324,20 @@ def finish(
                         )
                     except (CoreError, ValueError, OSError, KeyError) as error:
                         write_json(native / "replay-error.json", {"reason": type(error).__name__})
+            if (native / "launch.json").is_file() and not (
+                native / "final-occupancy.json"
+            ).exists():
+                from .sampling import disk_usage
+
+                ids = (
+                    [item["id"] for item in read_json(native / "stopped.json")["containers"]]
+                    if locked.manifest.images
+                    else []
+                )
+                counts = {}
+                if runtime and active.id in runtime.executing:
+                    counts = runtime.concurrency(runtime.executing[active.id])
+                disk_usage(scratch, native, ids, counts, final=True)
             collect(native, active, job, locked)
             outcome = recover_outcome(active, job, native)
             if not outcome:

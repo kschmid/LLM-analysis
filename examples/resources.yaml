@@ -3,6 +3,13 @@ headroom:
   cpu_vcpu: 1.5
   memory_mib: 3072
   disk_percent: 12
+# Linux PSI, 10-second averages in percent. Null disables the relevant check.
+# A missing gauge only blocks work when require_metrics is enabled.
+pressure:
+  cpu_some_percent: 90
+  memory_full_percent: 10
+  io_full_percent: 20
+  require_metrics: false
 measurement_factor: 1.3
 # Count valid runs of the same task across endpoints.
 minimum_completed_runs: 3

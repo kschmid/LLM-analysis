@@ -9,13 +9,14 @@ from pathlib import Path
 
 import psutil
 
-from .config import Amount, EndpointProfile, Worker
+from .config import Amount, EndpointProfile, PressurePolicy, Worker
 from .files import IntegrityError, Invalid, digest, read_json, write_json
 from .generation import Consumption, RequestWindow, request_window
 from .monitoring import Activity
 from .planning import Job, Protocol
+from .pressure import measure, required_missing
 from .protocols import Fixtures, Result
-from .resources import Observation, Sample, zero
+from .resources import Observation, Sample, total, zero
 from .state import Active, ExecutionTime
 
 
@@ -61,7 +62,13 @@ Recover = Callable[[Active, Job, Path], Outcome | None]
 Usage = Callable[[Worker], Sample]
 
 
-def local_usage(root: Path, tracked: Callable[[], Amount] = zero) -> Usage:
+def local_usage(
+    root: Path,
+    tracked: Callable[[], Amount] = zero,
+    *,
+    pressure: PressurePolicy | None = None,
+    attributed_cpu: Callable[[], tuple[float, dict[str, float]]] | None = None,
+) -> Usage:
     """One local worker. External reservations can report measured, overlapping usage."""
 
     # The first non-blocking cpu_percent call on a thread has no baseline.
@@ -69,14 +76,22 @@ def local_usage(root: Path, tracked: Callable[[], Amount] = zero) -> Usage:
     lock = threading.Lock()
     measured_at: float | None = None
     load = 0.0
+    shares: dict[str, float] = {}
 
     def sample(worker: Worker) -> Sample:
-        nonlocal measured_at, load
+        nonlocal measured_at, load, shares
         with lock:
             if measured_at is None or time.monotonic() - measured_at >= 0.25:
-                load = psutil.cpu_percent(interval=0.1) / 100
+                if attributed_cpu:
+                    load, shares = attributed_cpu()
+                else:
+                    load = psutil.cpu_percent(interval=0.1) / 100
                 measured_at = time.monotonic()
             busy = load
+            cpu = {
+                key: Amount(cpu_vcpu=value, memory_mib=0, disk_mib=0)
+                for key, value in shares.items()
+            }
         mem = psutil.virtual_memory()
         disk = psutil.disk_usage(str(root))
         actual = psutil.cpu_count() or 1
@@ -93,7 +108,16 @@ def local_usage(root: Path, tracked: Callable[[], Amount] = zero) -> Usage:
             memory_mib=(mem.total - mem.available) >> 20,
             disk_mib=disk.used >> 20,
         )
-        return Sample(used=used, measured=measured, managed=tracked())
+        report = measure(pressure or PressurePolicy())
+        return Sample(
+            used=used,
+            measured=measured,
+            managed=total(cpu.values()) if attributed_cpu else tracked(),
+            managed_attempts=cpu if attributed_cpu else None,
+            pressure=bool(report.exceeded),
+            pressure_report=report,
+            stale=required_missing(report),
+        )
 
     return sample
 

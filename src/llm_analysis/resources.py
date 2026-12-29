@@ -20,6 +20,7 @@ from .config import (
 )
 from .files import Invalid, digest, now
 from .planning import Job, new_id
+from .pressure import Pressure
 from .protocols import SHA
 from .provenance import Runtime
 
@@ -83,8 +84,12 @@ class Sample(Schema):
     measured: Amount | None = None
     used: Amount
     managed: Amount = Field(default_factory=zero)
+    managed_attempts: dict[Name, Amount] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     stale: bool = False
     pressure: bool = False
+    pressure_report: Pressure | None = Field(default=None, exclude_if=lambda p: p is None)
     qualified: list[str] = Field(default_factory=list)
     absent: dict[str, dict[str, str]] = Field(default_factory=dict)
     qualification_errors: dict[str, str] = Field(default_factory=dict)
@@ -98,6 +103,9 @@ class Observation(Schema):
     component: Name
     peak: Limits = Field(default_factory=Limits)
     reliable: bool = False
+    eligible: list[Metric] | None = Field(default=None, exclude_if=lambda v: v is None)
+    sample_count: Count | None = Field(default=None, exclude_if=lambda v: v is None)
+    coverage: Name | None = Field(default=None, exclude_if=lambda v: v is None)
     impaired: list[Metric] = Field(default_factory=list)
     interval_seconds: Quantity | None = None
     sampled_at: str = Field(default_factory=now)
@@ -119,6 +127,7 @@ class Observation(Schema):
 
 
 class History(Schema):
+    interval_basis: bool = Field(default=False, exclude_if=lambda v: not v)
     count: Count = 0
     peak: Quantity = 0
     review_id: Name | None = None
@@ -129,6 +138,15 @@ Calibration = dict[str, History]
 
 def _key(job: Job, phase: str, component: str, metric: str) -> str:
     return digest([job.calibration_key, phase, component, metric])
+
+
+def _prior(history: Calibration, job: Job, key: str) -> History:
+    old = history.get(key, History())
+    if getattr(job, "staging_mib", 0) and not old.interval_basis:
+        # Legacy native peaks lacked separate phase and coverage checks.
+        # Keep a pressure hold even when discarding old sizing evidence.
+        return History(review_id=old.review_id)
+    return old
 
 
 def learn(
@@ -143,6 +161,8 @@ def learn(
     peaks: dict[str, float] = {}
     impaired: set[str] = set()
     unbounded: set[str] = set()
+    sparse: set[str] = set()
+    native = bool(getattr(job, "staging_mib", 0))
     for obs in observations:
         if not any(c.id == obs.component for c in job.requirements.phases.get(obs.phase, [])):
             raise Invalid("Unrecognized resource observation")
@@ -156,22 +176,51 @@ def learn(
                 if getattr(component.maximum, metric) is None:
                     unbounded.add(k)
             value = getattr(obs.peak, metric)
-            if valid and obs.reliable and value is not None:
+            if native and (
+                obs.eligible is None
+                or metric not in obs.eligible
+                or not obs.reliable
+                or value is None
+            ):
+                if valid and obs.sample_count is not None:
+                    sparse.add(k)
+                continue
+            if (
+                valid
+                and obs.reliable
+                and value is not None
+                and (obs.eligible is None or metric in obs.eligible)
+            ):
                 peaks[k] = max(peaks.get(k, 0), value)
+    if valid and native:
+        # A completely absent journal or component is also sparse evidence.
+        # A valid grade alone cannot carry forward an old reduction.
+        sparse.update(
+            _key(job, phase, component.id, metric)
+            for phase, parts in job.requirements.phases.items()
+            for component in parts
+            for metric in METRICS
+            if _key(job, phase, component.id, metric) not in peaks
+        )
+    for k in sparse - impaired:
+        old = history.pop(k, None)
+        if old and old.review_id:
+            history[k] = History(review_id=old.review_id)
     for k in impaired:
         if k in unbounded:
             history[k] = History(review_id=new_id("pressure"))
         else:
             history.pop(k, None)
     for k, value in peaks.items():
-        if k not in impaired:
-            previous = history.get(k, History())
+        if k not in impaired and k not in sparse:
+            previous = _prior(history, job, k)
             if previous.review_id and (
                 policy is None or previous.review_id not in policy.reviewed_estimates
             ):
                 continue
             history[k] = History(
                 count=previous.count + 1,
+                interval_basis=native,
                 peak=max(previous.peak, value),
                 review_id=previous.review_id,
             )
@@ -223,7 +272,7 @@ def demand(
         for component in parts:
             amounts: dict[str, int | float] = {}
             for metric in METRICS:
-                stats = history.get(_key(job, phase, component.id, metric), History())
+                stats = _prior(history, job, _key(job, phase, component.id, metric))
                 amount = size(policy, component, metric, stats)
                 amounts[metric] = amount
                 if decisions is not None:
@@ -257,6 +306,7 @@ def demand(
 
 class Reservation(Schema):
     remote: Binding | None = Field(default=None, exclude_if=lambda b: b is None)
+    assigned_attempt: Name | None = Field(default=None, exclude_if=lambda v: v is None)
     coordinator_disk_mib: Count | None = Field(default=None, exclude_if=lambda v: v is None)
     worker: Name
     plan: Name
@@ -276,6 +326,7 @@ class Reservation(Schema):
     worker_jobs_at_start: int = 0
     endpoint_streams_at_start: int = 0
     available_before: Amount | None = None
+    pressure_before: Pressure | None = Field(default=None, exclude_if=lambda p: p is None)
     worker_profile: Worker | None = None
     reserved_parallelism: int | None = None
 
@@ -323,13 +374,18 @@ def verified_claim(worker: Worker, job: Job, policy: Resources, claim: Reservati
     """Recompute all static costs from the reported calibration inputs."""
     history = {
         _key(job, row.phase, row.component, row.metric): History(
-            count=row.count, peak=row.peak or 0, review_id=row.review_id
+            count=row.count,
+            peak=row.peak or 0,
+            review_id=row.review_id,
+            interval_basis=bool(job.staging_mib),
         )
         for row in claim.sizing
     }
     expected = reservation(worker, claim.plan, job, policy, history)
     derived = {
         "available_before",
+        "pressure_before",
+        "assigned_attempt",
         "worker_jobs_at_start",
         "endpoint_streams_at_start",
         "reserved_parallelism",
@@ -362,12 +418,35 @@ def headroom(policy: Resources, worker: Worker) -> Amount:
     )
 
 
-def remaining(worker: Worker, policy: Resources, held: Amount, sample: Sample) -> Amount:
+def remaining(
+    worker: Worker,
+    policy: Resources,
+    held: Amount,
+    sample: Sample,
+    claims: list[Reservation] | None = None,
+) -> Amount:
     """Reserve once per host. Only deduct measured usage overlapping our claims once."""
     h = headroom(policy, worker)
     free = {}
     for k in METRICS:
-        managed = min(getattr(held, k), getattr(sample.used, k), getattr(sample.managed, k))
+        overlap = getattr(sample.managed, k)
+        if sample.managed_attempts is not None:
+            # A recently finished job or a previous attempt must never
+            # offset a different reservation in a delayed worker report.
+            overlap = min(
+                overlap,
+                sum(
+                    min(
+                        getattr(claim.incremental, k),
+                        getattr(sample.managed_attempts[claim.assigned_attempt], k),
+                    )
+                    for claim in claims or []
+                    if claim.worker == worker.id
+                    and claim.assigned_attempt
+                    and claim.assigned_attempt in sample.managed_attempts
+                ),
+            )
+        managed = min(getattr(held, k), getattr(sample.used, k), overlap)
         available = (
             getattr(worker.capacity, k)
             - getattr(h, k)
@@ -422,12 +501,13 @@ def worker_blocker(
     if any(set(requested.locks).intersection(c.locks) for c in claims):
         return "exclusive_resource"
     local = [c for c in claims if c.worker == worker.id]
-    free = remaining(worker, policy, reserved(local), sample)
+    free = remaining(worker, policy, reserved(local), sample, local)
     requested.worker_jobs_at_start = len(local) + 1
     requested.endpoint_streams_at_start = requested.streams + sum(
         c.streams for c in claims if c.plan == requested.plan
     )
     requested.available_before = free
+    requested.pressure_before = sample.pressure_report
     additional = requested.incremental
     if not any(c.instance == requested.instance for c in local):
         additional = total([additional, requested.fixed])

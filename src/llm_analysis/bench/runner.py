@@ -9,49 +9,16 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import psutil
-
-from ..config import Amount
 from ..execution import Outcome, Work
-from ..files import CoreError, IntegrityError, Invalid, joined, mkdir, now, write_json
+from ..files import CoreError, IntegrityError, Invalid, finish_task, joined, mkdir, now, write_json
 from ..installation import Workspace
 from ..planning import Job
 from ..state import Active
-from . import collect, host, launch, loca, ownership
+from . import collect, host, launch, loca, ownership, sampling
 from .guard import Guard
 from .models import Manifest
 from .qualification import Qualification
 from .relay import Relay, requires_model
-
-
-async def track(
-    runtime: Qualification, work: Work, process: asyncio.subprocess.Process, guard: Guard | None
-) -> None:
-    try:
-        handle = psutil.Process(process.pid)
-        while True:
-            # Only measured usage belonging to this reservation may be offset.
-            rss = sum(
-                getattr(p.memory_full_info(), "uss", 0)
-                for p in (handle, *handle.children(recursive=True))
-            )
-            charged = (
-                sum(
-                    rows[-1].get("anon_bytes", 0)
-                    for rows in guard.samples.values()
-                    if rows[-1]["container"] in guard.containers
-                )
-                if guard
-                else 0
-            )
-            runtime.measured[work.active.id] = Amount(
-                cpu_vcpu=0, memory_mib=(rss + charged) >> 20, disk_mib=0
-            )
-            await asyncio.sleep(1)
-    except (psutil.Error, OSError):
-        pass
-    finally:
-        runtime.measured.pop(work.active.id, None)
 
 
 class NativeRunner:
@@ -103,86 +70,117 @@ class NativeRunner:
             directory_path = loca.bridge(scratch, sockets) if episode is not None else sockets
             relay = Relay(work, directory_path, episode=episode) if requires_model(m) else None
             model = directory_path / "model.sock"
+            stack = contextlib.AsyncExitStack()
             try:
-                async with contextlib.AsyncExitStack() as stack:
-                    if relay:
-                        await stack.enter_async_context(relay.socket)
-                    if guard:
-                        guard.activity = work.activity
-                        guard.socket.path = sockets / "docker.sock"
-                        env["DOCKER_HOST"] = "unix://" + str(guard.socket.path)
-                        await stack.enter_async_context(guard.socket)
-                    child = Path(__file__).with_name("child.py")
-                    cmd = [
-                        sys.executable,
-                        "-I",
-                        "-B",
-                        str(child),
-                        str(os.getpid()),
-                        str(child.with_name("namespace.py")),
-                        str(model),
-                        *args,
-                    ]
-                    end["started_at"] = now()
-                    spawning = asyncio.create_task(
-                        asyncio.create_subprocess_exec(
-                            *cmd,
-                            cwd=scratch,
-                            env=env,
-                            stdin=asyncio.subprocess.DEVNULL,
-                            stdout=log,
-                            stderr=log,
-                            pass_fds=(fd,),
-                            start_new_session=True,
-                        )
+                if relay:
+                    await stack.enter_async_context(relay.socket)
+                if guard:
+                    guard.activity = work.activity
+                    guard.concurrency = lambda: self.runtime.concurrency(work.profile.id)
+                    guard.socket.path = sockets / "docker.sock"
+                    env["DOCKER_HOST"] = "unix://" + str(guard.socket.path)
+                    await stack.enter_async_context(guard.socket)
+                child = Path(__file__).with_name("child.py")
+                cmd = [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(child),
+                    str(os.getpid()),
+                    str(child.with_name("namespace.py")),
+                    str(model),
+                    *args,
+                ]
+                end["started_at"] = now()
+                spawning = asyncio.create_task(
+                    asyncio.create_subprocess_exec(
+                        *cmd,
+                        cwd=scratch,
+                        env=env,
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=log,
+                        pass_fds=(fd,),
+                        start_new_session=True,
                     )
-                    try:
-                        process = await asyncio.shield(spawning)
-                    except asyncio.CancelledError:
-                        process = await spawning
-                        if process.returncode is None:
+                )
+                try:
+                    process = await asyncio.shield(spawning)
+                except asyncio.CancelledError:
+                    process = await finish_task(spawning, settling=True)
+                    if process.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            process.kill()
+                    await finish_task(asyncio.create_task(process.wait()), settling=True)
+                    raise
+                monitors = [
+                    asyncio.create_task(sampling.track(self.runtime, work, process, guard)),
+                    asyncio.create_task(sampling.disk(self.runtime, work, scratch, guard)),
+                ]
+                if guard:
+                    monitors.append(asyncio.create_task(guard.monitor()))
+                if relay and episode is not None:
+
+                    async def stop_on_policy_error(
+                        stop: asyncio.Event, child: asyncio.subprocess.Process
+                    ) -> None:
+                        await stop.wait()
+                        if child.returncode is None:
+                            with contextlib.suppress(ProcessLookupError):
+                                child.kill()
+
+                    assert guard
+                    for event in (relay.abort, guard.episode_oom):
+                        monitors.append(asyncio.create_task(stop_on_policy_error(event, process)))
+
+                async def settle() -> None:
+                    if process.returncode is None:
+                        # The PID namespace and unshare's kill-child contract cover
+                        # grandchildren that moved into other process groups.
+                        with contextlib.suppress(ProcessLookupError):
                             process.kill()
                         await process.wait()
-                        raise
-                    monitors = [asyncio.create_task(track(self.runtime, work, process, guard))]
+                    for task in monitors:
+                        task.cancel()
+                    values = await asyncio.gather(*monitors, return_exceptions=True)
+                    names = ["process_tree", "trial_files"] + (["container"] if guard else [])
+                    errors = [
+                        name
+                        for name, value in zip(names, values[: len(names)], strict=True)
+                        if isinstance(value, Exception)
+                    ]
+                    if errors:
+                        end["monitor_failures"] = errors
                     if guard:
-                        monitors.append(asyncio.create_task(guard.monitor()))
-                    if relay and episode is not None:
+                        if "container" in errors:
+                            guard.denied.append("unverified_cgroup")
+                        await guard.observe(closing=True)
 
-                        async def stop_on_policy_error(
-                            stop: asyncio.Event, child: asyncio.subprocess.Process
-                        ) -> None:
-                            await stop.wait()
-                            if child.returncode is None:
-                                with contextlib.suppress(ProcessLookupError):
-                                    child.kill()
-
-                        assert guard
-                        for event in (relay.abort, guard.episode_oom):
-                            monitors.append(
-                                asyncio.create_task(stop_on_policy_error(event, process))
-                            )
-                    try:
-                        end["exit_code"] = await process.wait()
-                    finally:
-                        if process.returncode is None:
-                            # The PID namespace and unshare's kill-child contract cover
-                            # grandchildren that moved into other process groups.
-                            with contextlib.suppress(ProcessLookupError):
-                                process.kill()
-                            await process.wait()
-                        for task in monitors:
-                            task.cancel()
-                        await asyncio.gather(*monitors, return_exceptions=True)
-                        if guard:
-                            guard.observe()
+                try:
+                    end["exit_code"] = await process.wait()
+                finally:
+                    await finish_task(asyncio.create_task(settle()))
             finally:
-                if relay:
-                    await relay.client.close()
-                    end["model_failures"] = relay.faults + relay.socket.failures
-                if guard:
-                    await guard.verify_network()
-                    end["docker_failures"] = guard.denied + guard.socket.failures
+                # A second operator request cannot abandon open peers or lose
+                # an already observed inference or sandbox policy failure.
+                async def close_services() -> None:
+                    try:
+                        await stack.aclose()
+                    finally:
+                        try:
+                            if relay:
+                                try:
+                                    await relay.client.close()
+                                finally:
+                                    end["model_failures"] = relay.faults + relay.socket.failures
+                        finally:
+                            if guard:
+                                try:
+                                    await guard.verify_network()
+                                finally:
+                                    end["docker_failures"] = guard.denied + guard.socket.failures
+
+                await finish_task(asyncio.create_task(close_services()))
 
     async def __call__(self, work: Work) -> Outcome:
         work.activity.mark("preparation")
@@ -195,11 +193,24 @@ class NativeRunner:
         scratch = self.scratch(work.active)
         if scratch.exists() or scratch.is_symlink() or scratch.parent.is_symlink():
             raise IntegrityError("Existing native attempt must be reconciled first")
-        write_json(work.native / "initialization.json", locked.model_dump(), replace=False)
-        mkdir(scratch)
+
+        def initialize() -> None:
+            write_json(work.native / "initialization.json", locked.model_dump(), replace=False)
+            mkdir(scratch)
+
         end: dict[str, Any] = {}
         try:
+            await joined(initialize)
             command = await joined(launch.prepare, self.runtime, work, locked, venv, scratch)
+            await joined(
+                lambda: sampling.disk_usage(
+                    scratch,
+                    work.native,
+                    [],
+                    self.runtime.concurrency(work.profile.id),
+                    prepared=True,
+                )
+            )
             work.activity.mark("execution")
             await self.execute(work, locked.manifest, venv, scratch, command, end)
         except asyncio.CancelledError:
@@ -210,7 +221,9 @@ class NativeRunner:
             self.runtime.problems[work.job.benchmark] = end["setup_error"]
         work.activity.mark("collection")
         end["finished_at"] = now()
-        write_json(work.native / "end.json", end, replace=False)
+        await joined(
+            lambda: write_json(work.native / "end.json", end, replace=False), settling=True
+        )
         result = await joined(self.recover, work.active, work.job, work.native, settling=True)
         if result is None:
             raise IntegrityError("Native application did not leave an outcome")

@@ -445,6 +445,8 @@ class Scheduler:
             )
         else:
             active = Active(id=new_id("attempt"), started_at=now(), claim=claim)
+        if job.staging_mib:
+            active.claim.assigned_attempt = active.id
         mkdir(self.store.native(active))
         progress.blocked = None
         progress.state = "running"

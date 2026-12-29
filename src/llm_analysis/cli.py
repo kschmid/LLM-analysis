@@ -295,6 +295,11 @@ def _show_status(data: dict[str, Any]) -> None:
             + ("  stale" if worker["stale"] else "")
             + ("  pressure" if worker["pressure"] else "")
         )
+        if report := worker.get("pressure_report"):
+            if report["exceeded"] and not worker["stale"]:
+                print("    Pressure limiting starts", ", ".join(report["exceeded"]))
+            if report["unavailable"]:
+                print("    Pressure data unavailable", ", ".join(report["unavailable"]))
     sys.stdout.flush()
 
 
