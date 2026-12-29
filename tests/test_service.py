@@ -15,6 +15,10 @@ from llm_analysis.files import Conflict
 from llm_analysis.service import Request, address, request
 from llm_analysis.storage import verify
 
+# QEMU can spend several seconds starting Python before the service
+# even parses an argument. Keep task and RPC timeouts independent of it.
+PROCESS_GRACE = float(os.environ.get("LLM_ANALYSIS_TEST_STARTUP_GRACE", "0"))
+
 
 def cli(root, *args):
     return [
@@ -34,7 +38,7 @@ def call(root, *args):
         cli(root, *args),
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=15 + PROCESS_GRACE,
         env={**os.environ, "PYTHONPATH": str(EXAMPLES.parent / "src")},
     )
 
@@ -91,7 +95,7 @@ def start(config):
             except Conflict:
                 return None
 
-        wait_for(ready)
+        wait_for(ready, timeout=8 + PROCESS_GRACE)
         return proc
 
     yield boot
@@ -121,7 +125,16 @@ def test_preview_validation_catalog(config):
 
 def test_cli_end_to_end(config, start):
     proc = start()
-    cmd = ("submit", str(config / "plan.yaml"), "--endpoint", EP, "--apply", "--wait", "--json")
+    # All attempts use the same context on this endpoint, even a lone retry.
+    cmd = (
+        "submit",
+        str(config / "plan.yaml"),
+        "--endpoint",
+        "demo-basic",
+        "--apply",
+        "--wait",
+        "--json",
+    )
     run = call(config, *cmd)
     assert run.returncode == 0, run.stderr
     info = json.loads(run.stdout)
@@ -312,7 +325,7 @@ def test_watcher_jsonlines_does_not_interrupt_work(config, start, single):
         import select
 
         for _ in range(2):
-            assert select.select([watcher.stdout], [], [], 10)[0]
+            assert select.select([watcher.stdout], [], [], 10 + PROCESS_GRACE)[0]
             line = json.loads(watcher.stdout.readline())
             assert line["schema_version"] == 1 and line["active_jobs"][0]["attempt_id"] == aid
             assert line["eta"]["reason"] == "pausing"
@@ -323,3 +336,31 @@ def test_watcher_jsonlines_does_not_interrupt_work(config, start, single):
     assert rpc(config, "status", target=pid)["active_jobs"][0]["attempt_id"] == aid
     rpc(config, "cancel", target=pid, immediate=True)
     wait_for(lambda: rpc(config, "status", target=pid)["state"] == "cancelled")
+
+
+def test_reuse_after_a_solo_retry_preserves_each_effective_window(engine, single):
+    from conftest import OUTAGE, PASS, ZERO
+
+    single.entries[0].parallelism = 2
+    single.entries[0].repetitions = 2
+    with engine.ownership():
+        original = engine.submit(single, EP)
+        a, b = engine.issue(), engine.issue()
+        assert a.active.claim.context == b.active.claim.context == 16384
+        engine.finish(a.active, OUTAGE)
+        engine.finish(b.active, ZERO)
+        retry = engine.issue()
+        assert retry.job.id == a.job.id and retry.active.claim.context == 65536
+        engine.finish(retry.active, PASS)
+        engine.archive.verify(original)
+        # Reusing the full-window result leaves the other job on its own.
+        # Its valid smaller-window zero remains available for other queries.
+        second = engine.submit(single, EP)
+        from llm_analysis.status import status
+
+        assert status(engine, second)["reused"] == 1
+        work = engine.issue()
+        assert work.job.repetition == b.job.repetition and work.active.claim.context == 65536
+        engine.finish(work.active, ZERO)
+        engine.archive.verify(second)
+        assert len(engine.prepare(single, EP).reuse) == 2

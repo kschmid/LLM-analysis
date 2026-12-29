@@ -122,6 +122,69 @@ def verified_deadline(row: dict, job: Job, launch: dict, expected: dict | None) 
     )
 
 
+def settings_match(row: dict, job: Job, system: dict, window: RequestWindow | None) -> bool:
+    """Incomplete calls may lack settings, but recorded settings must be authorized."""
+    failed = bool(row.get("faults"))
+    effort = job.generation.reasoning_effort
+    interface = system.get("interface") or {}
+    if any(
+        row.get(k) != effort
+        for k in ("effective_effort", "reasoning_effort")
+        if not failed or k in row
+    ):
+        return False
+    if row.get("termination") in {"published_limit", "context"}:
+        if not window or window.allowance or row.get("response"):
+            return False
+        published = bool({"per_response", "task", "episode"}.intersection(window.binding))
+        if (row["termination"] == "published_limit") != published:
+            return False
+    expected_count = interface.get("count_route") or "response_usage"
+    if "count_source" in row and (not window or row["count_source"] != expected_count):
+        return False
+    if failed:
+        # A partial stream can contain usage even before account() has set
+        # count_source. Missing counters are unknown, never a zero usage claim.
+        for key in ("input_tokens", "output_tokens", "cached_tokens"):
+            value = row.get(key)
+            if value is not None and (type(value) is not int or value < 0):
+                return False
+        prompt, generated, cached = (
+            row.get(k) for k in ("input_tokens", "output_tokens", "cached_tokens")
+        )
+        if cached is not None and prompt is not None and cached > prompt:
+            return False
+        if window:
+            if prompt is not None and prompt != window.formatted_tokens:
+                return False
+            if generated is not None and generated > window.allowance:
+                return False
+        if "parameters" not in row:
+            return True
+    params = row["parameters"]
+    if (
+        params["model"] != system["model"]
+        or params.get("reasoning_effort") != effort
+        or any(
+            getattr(job.generation, key) is not None
+            and getattr(job.generation, key) != params.get(key)
+            for key in ("temperature", "seed", "top_p")
+        )
+    ):
+        return False
+    limits = {k: v for k, v in params.items() if k.lower().replace("-", "_") in LIMIT_FIELDS}
+    if not window:
+        return failed and not limits
+    if not window.allowance:
+        return not limits and row.get("termination") in {"published_limit", "context"}
+    if not failed and row.get("count_source") != expected_count:
+        return False
+    if interface.get("count_route"):
+        field = interface.get("output_field", "max_tokens")
+        return limits == {field: window.allowance} and type(limits.get(field)) is int
+    return bool(not limits and system.get("omitted_output") and not window.published_limits)
+
+
 def verify_requests(
     native: Path,
     active: Active,
@@ -129,6 +192,7 @@ def verify_requests(
     launch: dict,
     *,
     episode: bool = False,
+    tool_configuration: dict | None = None,
     termination_faults: set[str] | None = None,
     timeout_policy: dict | None = None,
     deadline_mismatches: set[int] | None = None,
@@ -139,14 +203,61 @@ def verify_requests(
         if digest(launch["claim"]) != digest(active.claim.model_dump()):
             return False
         system = launch["system"]
-        interface = system.get("interface") or {}
-        output_field = interface.get("output_field", "max_tokens")
         effort = job.generation.reasoning_effort
         if bool(effort) != system["supports_effort"]:
             return False
+        # Reconstruct the granted allowance even if a shutdown ended the last
+        # response. An interrupted application cannot introduce a new budget.
+        from . import loca
+
+        tools = loca.ToolBudget(tool_configuration) if episode and tool_configuration else None
         for path in sorted(matching(native / "requests", "*.json")):
             row = read_json(path)
+            if "loca" in row:
+                if not tools:
+                    return False
+                tools.request(row["incoming"])
+                replay: dict = {}
+                (packet,) = row["response"]
+                tools.deliver(packet, replay)
+                if digest(replay["loca"]) != digest(row["loca"]):
+                    return False
+            if "tool_budget_exhausted" in row.get("faults", []) and (
+                not tools or tools.used != loca.BUDGET
+            ):
+                return False
+            window = None
+            if row.get("window") is not None:
+                window = RequestWindow.model_validate(row["window"])
+                if (
+                    window.context != active.claim.context
+                    or window.parallelism != active.claim.reserved_parallelism
+                    or window.endpoint_ceiling != system["output_ceiling"]
+                    or window.published_limits != job.generation.published_token_limits
+                    or window.consumed != consumed
+                    or window.reasoning_effort != effort
+                ):
+                    return False
+            if not settings_match(row, job, system, window):
+                return False
             if row.get("faults"):
+                # If an actual clock is reported, a failed call cannot invent a
+                # different origin or convert a local timeout to a published one.
+                deadlines = {
+                    f"{kind}_request_deadline" for kind in ("published", "local", "framework")
+                }
+                recorded = deadlines.intersection(row["faults"])
+                termination = row.get("termination")
+                if termination in deadlines and recorded != {termination}:
+                    return False
+                if recorded and recorded != {
+                    str(job.sources.get("request_timeout")) + "_request_deadline"
+                }:
+                    return False
+                if any(
+                    k in row for k in ("timeout_seconds", "timeout_scope", "timeout_policy")
+                ) and not verified_deadline(row, job, launch, timeout_policy):
+                    return False
                 # Only account() sets count_source. A rejected completion may
                 # spend its budget, while a torn packet never reached that step.
                 tokens = row.get("output_tokens")
@@ -157,50 +268,11 @@ def verify_requests(
                 if deadline_mismatches is None:
                     return False
                 deadline_mismatches.add(row["call"])
-            params = row["parameters"]
-            window = RequestWindow.model_validate(row["window"])
-            if (
-                window.context != active.claim.context
-                or window.parallelism != active.claim.reserved_parallelism
-                or window.endpoint_ceiling != system["output_ceiling"]
-                or window.published_limits != job.generation.published_token_limits
-                or window.consumed != consumed
-                or window.reasoning_effort != effort
-                or params["model"] != system["model"]
-                or params.get("reasoning_effort") != effort
-                or row.get("effective_effort") != effort
-                or row.get("reasoning_effort") != effort
-                or any(
-                    getattr(job.generation, key) is not None
-                    and getattr(job.generation, key) != params.get(key)
-                    for key in ("temperature", "seed", "top_p")
-                )
-            ):
+            if window is None:
                 return False
-            limits = {
-                k: v for k, v in params.items() if k.lower().replace("-", "_") in LIMIT_FIELDS
-            }
-            if window.allowance == 0:
-                if (
-                    limits
-                    or row["termination"] not in ("published_limit", "context")
-                    or row.get("response")
-                ):
-                    return False
+            if not window.allowance:
                 continue
-            if interface.get("count_route"):
-                if (
-                    limits != {output_field: window.allowance}
-                    or row.get("count_source") != interface["count_route"]
-                ):
-                    return False
-            elif (
-                limits
-                or not system.get("omitted_output")
-                or window.published_limits
-                or row.get("count_source") != "response_usage"
-            ):
-                return False
+            params = row["parameters"]
             response = Reply()
             for packet in row["response"]:
                 response.add(packet, 0, streaming=bool(params.get("stream")))

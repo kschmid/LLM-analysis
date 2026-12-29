@@ -8,6 +8,7 @@ import signal
 import socket
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -26,7 +27,6 @@ from .files import (
     validate,
 )
 from .installation import Workspace
-from .protocols import Result
 from .scheduler import Scheduler
 from .state import Active
 from .status import archived_status, status
@@ -217,13 +217,17 @@ class SchedulerService:
 
     async def _execute(self, work: Work) -> Outcome:
         return await execute(
-            work, self.runner, native=work.job.benchmark in self.engine.workspace.prepared
+            replace(work, operator_stop=lambda: work.active.stop is not None),
+            self.runner,
+            native=work.job.benchmark in self.engine.workspace.prepared,
         )
 
     def _interrupt(self) -> None:
         for active in self.engine.running:
             if active.stop and active.id in self.pending and not active.claim.remote:
-                task = self.pending[active.id][1]
+                issued, task = self.pending[active.id]
+                # Apply the durable instruction to the runner's private copy.
+                issued.stop = active.stop
                 if not task.done() and not task.cancelling():
                     task.cancel()
 
@@ -233,13 +237,14 @@ class SchedulerService:
             if not task.done():
                 continue
             if task.cancelled():
-                outcome = Outcome(
-                    Result(grade_validity="ungraded", category="operator_interruption")
-                )
+                # Even a committed stop proves only intent. Confirm the lease
+                # and recover any verdict before releasing this assignment.
+                await self.transaction(self.engine.lost_runner, active)
             else:
-                outcome = task.result()
-            await self.transaction(self.engine.finish, active, outcome)
+                await self.transaction(self.engine.finish, active, task.result())
             del self.pending[attempt]
+        if any(p.blocked == "uncertain_ownership" for p in self.engine.plans.values()):
+            await self.transaction(self.engine.reconcile)
 
     async def _initialize(self) -> None:
         if self.startup:
@@ -252,8 +257,6 @@ class SchedulerService:
                 if self.engine.poisoned:
                     raise CoreError("State write failed. Stop and reconcile before continuing.")
                 await self._harvest()
-                if any(p.blocked == "uncertain_ownership" for p in self.engine.plans.values()):
-                    await self.transaction(self.engine.reconcile)
                 if self.stopping:
                     self.engine.draining = True
                     if not self.pending:

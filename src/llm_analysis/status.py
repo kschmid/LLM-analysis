@@ -153,6 +153,8 @@ def _job(
         activity = engine.activity.get(a.id) if engine else None
         if activity:
             row.update(activity.report())
+            if progress.blocked == "uncertain_ownership" and not a.claim.remote:
+                row["phase"] = "reconciling"
             if a.claim.remote and activity.remote is None:
                 # A coordinator has no client counters of its own for this attempt.
                 row["client"] = None

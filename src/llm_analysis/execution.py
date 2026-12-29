@@ -30,6 +30,9 @@ class Work:
     attempt_number: int
     native: Path
     activity: Activity = field(default_factory=Activity, compare=False, repr=False)
+    # Managed runners must distinguish cancellation of a task on shutdown
+    # from a durable immediate stop. Direct callers own their cancellation.
+    operator_stop: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
 
     def request_window(
         self, formatted_tokens: int, consumed: Consumption | None = None
@@ -55,6 +58,24 @@ class Outcome:
     observations: list[Observation] = field(default_factory=list)
     files: dict[str, str] | None = None
     interval: ExecutionTime | None = None
+
+
+def interrupted(job: Job, protocol: Protocol | None, *, operator: bool) -> Outcome:
+    """A stopped worker left no grade or evidence of its last execution phase."""
+    if operator:
+        return Outcome(Result(grade_validity="ungraded", category="operator_interruption"))
+    # In Harbor only a documented eligible pre-agent error allows a retry.
+    eligible = protocol is not None and not (
+        protocol.prepared and protocol.definition.provider == "harbor"
+    )
+    return Outcome(
+        Result(
+            grade_validity="ungraded",
+            category="infrastructure_failure",
+            reason="scheduler_interrupted",
+            retryable=eligible and job.retry_allowed,
+        )
+    )
 
 
 Run = Callable[[Work], Awaitable[Outcome]]

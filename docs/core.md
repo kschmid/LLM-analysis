@@ -153,7 +153,7 @@ uv run --locked --extra tokenizer mypy
 uv run --locked --extra tokenizer pytest -q
 ```
 
-The tests use temporary roots, local subprocesses and Unix sockets. They require no live credentials or endpoints. The suite covers conflicting submissions, reservations, immediate and graceful controls, process death, late reports, archive publication failures, damaged artifacts and offline reuse. The [implementation reviews](reviews.md) summarize additional isolated Linux harness and resource tests.
+The tests use temporary roots, local subprocesses and Unix sockets. On a slow emulator, `LLM_ANALYSIS_TEST_STARTUP_GRACE=30` adds 30 seconds to the service tests' process startup and CLI waits. It has no effect on scheduler, task or model request deadlines. They require no live credentials or endpoints. The suite covers conflicting submissions, reservations, immediate and graceful controls, process death, late reports, archive publication failures, damaged artifacts and offline reuse. The [implementation reviews](reviews.md) summarize additional isolated Linux harness and resource tests.
 
 ## Operating notes from the first review
 

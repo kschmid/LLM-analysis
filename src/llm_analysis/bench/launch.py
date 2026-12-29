@@ -79,7 +79,7 @@ def prepare(
         or job.task_checksum != digest([locked.sha256, unit.task.checksum])
         or work.protocol.network["initialization"]["sha256"] != locked.sha256
         or work.protocol.harness != m.recipe.definition.provider
-        or not runtime.datasets.available(m.dataset)
+        or not runtime.datasets.verified(m.dataset)
     ):
         raise IntegrityError("Work no longer matches the verified installation")
     compatible(work.profile, job.generation, m, task=job.task)

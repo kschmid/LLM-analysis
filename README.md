@@ -2,7 +2,7 @@
 
 LLM Analysis is designed to compare language model deployments across machines, engine versions, quantizations and hosted APIs. A saved measurement should let you reassess a result even after the original endpoint goes offline.
 
-**Version 0.8.4** includes the shared scheduler, filesystem archives, [base measurements](docs/measurements.md) and [offline evaluation](docs/comparison.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. [Manage shared storage](docs/storage.md) to initialize a set of releases or inspect which plans and archives use an artifact. [Run prepared benchmarks](docs/execution.md) with an external Harbor or EvalScope installation on a compatible Linux worker. The scheduler checks native grades against the requests and records [per-item results and attempt summaries](docs/storage.md#read-results-and-attempts), including [vision and SciCode-Verified grades](docs/execution.md#evalscope-grading) and [LOCA episodes](docs/execution.md#loca-episodes).
+**Version 0.8.5** includes the shared scheduler, filesystem archives, [base measurements](docs/measurements.md) and [offline evaluation](docs/comparison.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. [Manage shared storage](docs/storage.md) to initialize a set of releases or inspect which plans and archives use an artifact. [Run prepared benchmarks](docs/execution.md) with an external Harbor or EvalScope installation on a compatible Linux worker. The scheduler checks native grades against the requests and records [per-item results and attempt summaries](docs/storage.md#read-results-and-attempts), including [vision and SciCode-Verified grades](docs/execution.md#evalscope-grading) and [LOCA episodes](docs/execution.md#loca-episodes).
 
 ## Install
 
@@ -26,7 +26,7 @@ In a shell with the environment activated (`source .venv/bin/activate` for uv), 
 export LLM_ANALYSIS_CONFIG="$PWD/examples/installation.yaml"
 export LLM_ANALYSIS_ROOT="$PWD/local/demo"
 llm-analysis validate installation "$LLM_ANALYSIS_CONFIG"
-llm-analysis submit examples/plan.yaml --endpoint demo-hosted
+llm-analysis submit examples/plan.yaml --endpoint demo-basic
 llm-analysis serve
 ```
 
@@ -34,12 +34,12 @@ Leave the scheduler in the foreground. In a second shell at the repository root 
 
 ```sh
 export LLM_ANALYSIS_ROOT="$PWD/local/demo"
-llm-analysis submit examples/plan.yaml --endpoint demo-hosted --apply --wait
-llm-analysis submit examples/plan.yaml --endpoint demo-hosted --apply --wait
+llm-analysis submit examples/plan.yaml --endpoint demo-basic --apply --wait
+llm-analysis submit examples/plan.yaml --endpoint demo-basic --apply --wait
 llm-analysis shutdown
 ```
 
-The first run on a new root completes 12 jobs in 16 attempts, including four simulated interruptions. The second reuses all 12 results. Add `--rerun` to request fresh work. The sample never contacts the placeholder URLs, reads API keys or starts containers. The [core guide](docs/core.md) covers schemas, Python integration, operator controls, recovery and offline verification.
+The first run on a new root completes 12 jobs in 16 attempts, including four simulated interruptions. The fixed-window `demo-basic` profile lets the second run reuse all 12 results. With the parallel `demo-hosted` profile the effective context depends on overlapping jobs. A retry that ran alone can change which observations match on resubmission. Add `--rerun` to request fresh work. The sample never contacts the placeholder URLs, reads API keys or starts containers. The [core guide](docs/core.md) covers schemas, Python integration, operator controls, recovery and offline verification.
 
 ## Preview a base measurement
 

@@ -10,7 +10,7 @@ from .artifacts import DatasetCache
 from .catalog import Catalog
 from .config import Plan
 from .estimates import Durations
-from .execution import Outcome, Recover, Usage, Work
+from .execution import Outcome, Recover, Usage, Work, interrupted
 from .files import Conflict, IntegrityError, Invalid, digest, directory, mkdir, now
 from .installation import Workspace
 from .monitoring import Activity, Monitors
@@ -234,15 +234,19 @@ class Scheduler:
             raise IntegrityError("Lost in-flight attempt evidence directory")
         recovered = self.recover(active, job, native) if self.recover else None
         if recovered is None:
-            recovered = Outcome(
-                Result(
-                    grade_validity="ungraded",
-                    category="infrastructure_failure",
-                    reason="scheduler_interrupted",
-                    retryable=True,
-                )
-            )
+            protocol = self.specs[active.claim.plan].protocols[job.benchmark]
+            recovered = interrupted(job, protocol, operator=bool(active.stop))
         return self._record(active, recovered)
+
+    def lost_runner(self, active: Active) -> None:
+        """Hold an unexpectedly cancelled runner's lease until normal reconciliation."""
+        self._check()
+        live = self.plans[active.claim.plan]
+        progress = live.jobs[active.claim.job]
+        if active.claim.remote or not progress.active or progress.active.id != active.id:
+            raise IntegrityError("Cannot reconcile an unconfirmed worker assignment")
+        progress.blocked = live.blocked = "uncertain_ownership"
+        self._save()
 
     def reconcile(self) -> None:
         """A child can outlive the previous scheduler briefly. Its lease is authoritative."""

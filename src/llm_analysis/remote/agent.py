@@ -14,7 +14,7 @@ from typing import Literal
 from ..application import Execution
 from ..base.settings import BASE
 from ..config import Name, Plan, Selection, Versioned
-from ..execution import Outcome, Work, execute
+from ..execution import Work, execute, interrupted
 from ..files import (
     Conflict,
     CoreError,
@@ -32,8 +32,7 @@ from ..files import (
 )
 from ..installation import Workspace
 from ..monitoring import Activity
-from ..planning import new_id, resolve
-from ..protocols import Result
+from ..planning import new_id, resolve, resolved_protocol
 from ..provenance import runtime
 from ..resources import Binding, Sample, expired, incompatible, verified_claim, worker_blocker
 from ..service import address
@@ -330,7 +329,7 @@ class Agent:
                 started = now()
                 item.process = asyncio.create_task(
                     execute(
-                        work,
+                        replace(work, operator_stop=lambda: item.stop is not None),
                         self.executor,
                         native=work.job.benchmark in self.workspace.prepared,
                     )
@@ -338,7 +337,10 @@ class Agent:
                 try:
                     outcome = await item.process
                 except asyncio.CancelledError:
-                    if not item.stop:
+                    # If the runner itself was cancelled, reconcile its evidence
+                    # here. A daemon shutdown will reconcile on restart.
+                    current_task = asyncio.current_task()
+                    if not item.stop and current_task and current_task.cancelling():
                         raise
                 finally:
                     item.process = None
@@ -353,18 +355,12 @@ class Agent:
                     item.folder / "native",
                 )
                 if not outcome:
-                    outcome = (
-                        Outcome(Result(grade_validity="ungraded", category="operator_interruption"))
-                        if item.stop
-                        else Outcome(
-                            Result(
-                                grade_validity="ungraded",
-                                category="infrastructure_failure",
-                                reason="scheduler_interrupted",
-                                retryable=True,
-                            )
-                        )
-                    )
+                    protocol = None
+                    if launch.job.benchmark in self.workspace.definitions:
+                        current = resolved_protocol(self.workspace, launch.job.benchmark)
+                        if digest(current.model_dump()) == launch.protocol_sha256:
+                            protocol = current
+                    outcome = interrupted(launch.job, protocol, operator=bool(item.stop))
             if not await joined(self.executor.stopped, launch.active):
                 raise IntegrityError("Cannot confirm local cleanup")
             item.activity.mark("collection")

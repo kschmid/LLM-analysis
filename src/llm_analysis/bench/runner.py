@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import errno
 import fcntl
 import os
 import sys
@@ -9,6 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .. import leases
 from ..execution import Outcome, Work
 from ..files import (
     CoreError,
@@ -41,19 +43,12 @@ class NativeRunner:
         return self.root / ".trials" / active.id
 
     def stopped(self, active: Active) -> bool:
-        folder = self.scratch(active)
-        path = folder / "lease"
-        try:
-            directory(folder.parent)
-            if not directory(folder) or not regular(path):
-                return True
-            with path.open("rb") as file:
-                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return True
-        except (IntegrityError, OSError):
-            return False
+        native = leases.location(self.root, self.runtime.workspace.storage.scheduler_state, active)
+        return leases.stopped(self.root / ".trials" / active.id, native)
 
     def recover(self, active: Active, job: Job, native: Path) -> Outcome | None:
+        if not leases.stopped(self.scratch(active), native):
+            raise IntegrityError("Cannot establish ownership of the stopped application")
         return collect.finish(self.root, active, job, native, self.scratch(active), self.runtime)
 
     async def execute(
@@ -67,6 +62,7 @@ class NativeRunner:
             (work.native / "application.log").open("xb") as log,
         ):
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            leases.register(lease, scratch, work.native)
             fd = lease.fileno()
             sockets = Path(directory)
             guard = (
@@ -101,7 +97,7 @@ class NativeRunner:
                     str(model),
                     *args,
                 ]
-                end["started_at"] = now()
+                requested_at = now()
                 spawning = asyncio.create_task(
                     asyncio.create_subprocess_exec(
                         *cmd,
@@ -118,11 +114,13 @@ class NativeRunner:
                     process = await asyncio.shield(spawning)
                 except asyncio.CancelledError:
                     process = await finish_task(spawning, settling=True)
+                    end["started_at"] = requested_at
                     if process.returncode is None:
                         with contextlib.suppress(ProcessLookupError):
                             process.kill()
                     await finish_task(asyncio.create_task(process.wait()), settling=True)
                     raise
+                end["started_at"] = requested_at
                 monitors = [
                     asyncio.create_task(sampling.track(self.runtime, work, process, guard)),
                     asyncio.create_task(sampling.disk(self.runtime, work, scratch, guard)),
@@ -210,8 +208,10 @@ class NativeRunner:
             mkdir(scratch)
 
         end: dict[str, Any] = {}
+        phase = "initialization"
         try:
             await joined(initialize)
+            phase = "preparation"
             command = await joined(launch.prepare, self.runtime, work, locked, venv, scratch)
             await joined(
                 lambda: sampling.disk_usage(
@@ -222,14 +222,37 @@ class NativeRunner:
                     prepared=True,
                 )
             )
+            phase = "launch"
             work.activity.mark("execution")
             await self.execute(work, locked.manifest, venv, scratch, command, end)
         except asyncio.CancelledError:
             end["interrupted"] = True
+            if work.operator_stop is None:
+                end["interruption_source"] = "caller"
+            else:
+                end["interruption_source"] = "operator" if work.operator_stop() else "service"
         except (CoreError, OSError, KeyError, ValueError) as exc:
-            end["setup_error"] = str(exc) if isinstance(exc, CoreError) else type(exc).__name__
-            self.runtime.ready.pop(locked.sha256, None)
-            self.runtime.problems[work.job.benchmark] = end["setup_error"]
+            code = (
+                errno.errorcode.get(exc.errno) if isinstance(exc, OSError) and exc.errno else None
+            )
+            if code in collect.RESOURCE_ERRORS:
+                end["host_error"] = code
+                end["host_error_phase"] = "running" if "started_at" in end else phase
+                # One interrupted write can leave no initialization record.
+                # Persist the accepted lock before attempting to seal the error.
+                if phase == "initialization" and not regular(work.native / "initialization.json"):
+                    await joined(
+                        lambda: write_json(
+                            work.native / "initialization.json", locked.model_dump(), replace=False
+                        ),
+                        settling=True,
+                    )
+            else:
+                end["setup_error"] = str(exc) if isinstance(exc, CoreError) else type(exc).__name__
+                self.runtime.ready.pop(locked.sha256, None)
+                self.runtime.problems[work.job.benchmark] = end["setup_error"]
+        if not self.stopped(work.active):
+            raise IntegrityError("Cannot confirm termination of the owned application")
         work.activity.mark("collection")
         end["finished_at"] = now()
         await joined(

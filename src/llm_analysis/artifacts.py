@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -20,19 +21,26 @@ class DatasetCache:
         return self.path / ref.sha256[:2] / ref.sha256
 
     def available(self, ref: DatasetRef) -> bool:
-        path = self.location(ref)
         try:
-            if path.is_symlink() or not path.is_file():
-                return False
-            stat = path.stat()
-            key = stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-            if key != self._verified.get(path):
-                if file_digest(path) != ref.sha256:
-                    return False
-                self._verified[path] = key
-            return True
+            return self.verified(ref)
         except OSError:
             return False
+
+    def verified(self, ref: DatasetRef) -> bool:
+        """A missing or changed snapshot differs from a host failing to read it."""
+        path = self.location(ref)
+        try:
+            info = path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        key = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+        if key != self._verified.get(path):
+            if file_digest(path) != ref.sha256:
+                return False
+            self._verified[path] = key
+        return True
 
     def put(self, source: Path, ref: DatasetRef) -> Path:
         """Publish verified bytes once, without ever replacing another snapshot."""

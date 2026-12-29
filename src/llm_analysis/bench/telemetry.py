@@ -12,6 +12,32 @@ from . import accounting
 from .evidence import matching
 
 
+def spent_scopes(rows: list[dict]) -> list[str]:
+    """The last permitted answer can arrive before a client asks for another turn."""
+    spent: set[str] = set()
+    for row in rows:
+        turn = row.get("loca") or {}
+        if (
+            isinstance(turn, dict)
+            and type(turn.get("after")) is int
+            and (type(turn.get("budget")) is int and turn["after"] >= turn["budget"] > 0)
+        ):
+            spent.add("tools")
+        window = row.get("window")
+        generated = row.get("output_tokens")
+        if not isinstance(window, dict) or type(generated) is not int or generated < 0:
+            continue
+        allowance = window.get("allowance")
+        binding = window.get("binding")
+        if type(allowance) is int and generated == allowance and isinstance(binding, list):
+            for scope in ("task", "episode"):
+                if scope in binding:
+                    spent.add(scope)
+            if "per_response" in binding and row.get("termination") == "length":
+                spent.add("per_response")
+    return sorted(spent)
+
+
 def usage(path: Path) -> dict[str, Any]:
     rows = []
     for number, file in enumerate(sorted(matching(path / "requests", "*.json")), 1):
@@ -29,6 +55,7 @@ def usage(path: Path) -> dict[str, Any]:
 
     return {
         "calls": len(rows),
+        "spent_scopes": spent_scopes(rows),
         "input_tokens": total("input_tokens"),
         "output_tokens": total("output_tokens"),
         "cached_tokens": total("cached_tokens"),
@@ -46,24 +73,46 @@ def usage(path: Path) -> dict[str, Any]:
     }
 
 
-def issue(job: Job, summary: dict, *, harbor: bool) -> Result | None:
+def exhaustion(summary: dict) -> Result | None:
     faults = summary["faults"]
-    if faults:
-        for kind in ("published", "framework", "local"):
-            reason = kind + "_request_deadline"
-            if reason in faults:
-                return Result(
-                    grade_validity="ungraded",
-                    category="published_limit" if kind == "published" else "infrastructure_failure",
-                    reason=reason,
-                    retryable=False,
-                )
-        if set(faults) == {"tool_budget_exhausted"}:
+    for kind in ("published", "framework", "local"):
+        reason = kind + "_request_deadline"
+        if reason in faults:
             return Result(
                 grade_validity="ungraded",
-                category="published_limit",
-                reason="tool_budget_exhausted",
+                category="published_limit" if kind == "published" else "infrastructure_failure",
+                reason=reason,
+                retryable=False,
             )
+    spent = summary.get("spent_scopes", [])
+    if "tool_budget_exhausted" in faults or "tools" in spent:
+        return Result(
+            grade_validity="ungraded",
+            category="published_limit",
+            reason="tool_budget_exhausted",
+        )
+    if spent:
+        return Result(
+            grade_validity="ungraded",
+            category="published_limit",
+            reason="output_budget_exhausted",
+        )
+    if summary.get("limits"):
+        return Result(
+            grade_validity="ungraded",
+            category="published_limit"
+            if "published_limit" in summary["limits"]
+            else "model_failure",
+            reason="no_generation_space",
+        )
+    return None
+
+
+def issue(job: Job, summary: dict, *, harbor: bool) -> Result | None:
+    if exhausted := exhaustion(summary):
+        return exhausted
+    faults = summary["faults"]
+    if faults:
         if set(faults).issubset({"client_disconnected", "cancelled_request"}):
             return Result(
                 grade_validity="ungraded",
@@ -86,14 +135,6 @@ def issue(job: Job, summary: dict, *, harbor: bool) -> Result | None:
             category="endpoint_unavailable" if endpoint else "configuration_error",
             reason=faults[0] if faults[0].isidentifier() else "protocol_error",
             retryable=endpoint and job.retry_allowed and not harbor,
-        )
-    if summary["limits"]:
-        return Result(
-            grade_validity="ungraded",
-            category="published_limit"
-            if "published_limit" in summary["limits"]
-            else "model_failure",
-            reason="no_generation_space",
         )
     return None
 

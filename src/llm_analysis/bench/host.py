@@ -144,10 +144,18 @@ def environment_key(venv: Path) -> tuple[int, int] | Path:
     return info.st_dev, info.st_ino
 
 
+def _mode(path: Path) -> int:
+    # Follow the venv interpreter symlink, but never hide resource errors.
+    try:
+        return path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return 0
+
+
 def python(venv: Path) -> list[str]:
     isolated(venv)
     path = venv / "bin" / "python"
-    if not (venv / "pyvenv.cfg").is_file() or not path.is_file():
+    if not stat.S_ISREG(_mode(venv / "pyvenv.cfg")) or not stat.S_ISREG(_mode(path)):
         raise Invalid("Install the external application into its own Python virtual environment")
     text = (venv / "pyvenv.cfg").read_text().lower()
     if "include-system-site-packages=false" not in "".join(text.split()):
@@ -164,7 +172,7 @@ def packages(venv: Path, recipe: Recipe, cwd: Path) -> Packages:
         raise Invalid("The application interpreter uses a different virtual environment")
     sites = [Path(site).resolve() for site in data.pop("sites")]
     if not sites or any(
-        not site.is_relative_to(venv.resolve()) or not site.is_dir() for site in sites
+        not site.is_relative_to(venv.resolve()) or not stat.S_ISDIR(_mode(site)) for site in sites
     ):
         raise Invalid("Use an isolated site-packages directory")
     provider = recipe.definition.provider
@@ -182,7 +190,7 @@ def packages(venv: Path, recipe: Recipe, cwd: Path) -> Packages:
     ):
         raise Invalid("Install EvalScope's Docker sandbox extra")
     cli = venv / "bin" / provider
-    if not cli.is_file():
+    if not stat.S_ISREG(_mode(cli)):
         raise Invalid(f"Missing {provider} CLI")
     return Packages(
         **data,

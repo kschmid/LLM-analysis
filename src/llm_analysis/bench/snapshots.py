@@ -1,5 +1,6 @@
 """Check and normalize dataset trees once. Never follow links out of the source."""
 
+import errno
 import os
 import shutil
 import stat
@@ -61,17 +62,20 @@ def pack(root: Path, destination: Path) -> None:
 
 
 def unpack(
-    source: Path, folder: Path, *, prefix: str | None = None, max_bytes: int | None = None
+    source: Path,
+    folder: Path,
+    *,
+    prefix: str | None = None,
+    max_bytes: int | None = None,
+    space_limit: int | None = None,
 ) -> None:
     """Extract only ordinary files to a fresh root, optionally just one native task."""
     folder.mkdir(mode=0o700)
     if prefix:
         checked_path(prefix)
     found: set[str] = set()
-    budget = min(
-        max_bytes if max_bytes is not None else shutil.disk_usage(folder).free,
-        shutil.disk_usage(folder).free,
-    )
+    free = shutil.disk_usage(folder).free
+    declared = max_bytes
     try:
         with tarfile.open(source, mode="r:*") as archive:
             for member in archive:
@@ -88,9 +92,17 @@ def unpack(
                 if member.isdir():
                     path.mkdir(parents=True, exist_ok=True)
                     continue
-                if member.size < 0 or member.size > budget:
-                    raise IntegrityError("Archive exceeds available space or declared size")
-                budget -= member.size
+                if member.size < 0 or (declared is not None and member.size > declared):
+                    raise IntegrityError("Archive exceeds declared size")
+                if space_limit is not None:
+                    if member.size > space_limit:
+                        raise IntegrityError("Not enough space after initialization headroom")
+                    space_limit -= member.size
+                if member.size > free:
+                    raise OSError(errno.ENOSPC, "Not enough space to unpack the dataset")
+                free -= member.size
+                if declared is not None:
+                    declared -= member.size
                 path.parent.mkdir(parents=True, exist_ok=True)
                 payload = archive.extractfile(member)
                 if payload is None:
@@ -136,5 +148,5 @@ def download(source: Source, scratch: Path, available: Callable[[], int]) -> Pat
     if file_digest(target) != source.sha256:
         raise IntegrityError("Remote dataset checksum mismatch")
     dest = scratch / "unpacked"
-    unpack(target, dest, max_bytes=max(0, available()))
+    unpack(target, dest, space_limit=max(0, available()))
     return dest / source.folder if source.folder else dest

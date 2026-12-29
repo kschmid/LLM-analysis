@@ -30,7 +30,7 @@ from .config import (
 from .deadlines import evalscope_clocks, provenance
 from .files import Invalid, digest, read_json
 from .installation import Workspace
-from .protocols import SHA, Artifacts, Suite, Task
+from .protocols import SHA, Artifacts, Task
 from .provenance import Runtime, runtime
 from .roster import Roster, snapshot
 
@@ -274,7 +274,9 @@ def _requirements(default: Requirements, task: Requirements | None) -> Requireme
     )
 
 
-def _protocol(workspace: Workspace, bm: Definition, suite: Suite) -> Protocol:
+def resolved_protocol(workspace: Workspace, name: str) -> Protocol:
+    bm = workspace.definitions[name]
+    suite = workspace.suites[name]
     return Protocol(
         definition=bm,
         harness=suite.harness,
@@ -352,7 +354,7 @@ def resolve(
         count = selection.repetitions or bm.required_repetitions or 1
         if bm.required_repetitions and bm.required_repetitions != count:
             raise Invalid(f"{name} requires {bm.required_repetitions} repetitions")
-        protocol = _protocol(workspace, bm, suite)
+        protocol = resolved_protocol(workspace, name)
         protocols[name] = protocol
         generation, source = _generation(
             profile, bm, effort, selection.reasoning_effort, workspace.reasoning_effort

@@ -81,10 +81,14 @@ def harbor(
                     retryable=m.recipe.definition.retries_allowed,
                 )
             )
-        if failure == "AgentTimeoutError":
+        if failure in ("AgentTimeoutError", "AgentMaxTurnsExceededError"):
             return Verdict(
                 Result(
-                    grade_validity="ungraded", category="published_limit", reason="agent_timeout"
+                    grade_validity="ungraded",
+                    category="published_limit",
+                    reason="agent_timeout"
+                    if failure == "AgentTimeoutError"
+                    else "agent_turn_limit",
                 )
             )
         return unknown("unverified_native_grade", review=grade is not None)

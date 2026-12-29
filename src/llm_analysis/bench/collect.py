@@ -108,6 +108,9 @@ def check_sandboxes(native: Path, m: Manifest, unit: Unit, series: accounting.Se
     return sorted(set(issues))
 
 
+RESOURCE_ERRORS = frozenset({"EAGAIN", "ENOSPC", "EMFILE", "ENFILE", "ENOMEM", "ENOBUFS", "EDQUOT"})
+
+
 def blocked_policy(issues: list[str]) -> bool:
     return bool(
         set(issues).difference(
@@ -124,6 +127,8 @@ def classify(
     summary: dict,
     end: dict,
     issues: list[str],
+    *,
+    all_items: bool = False,
 ) -> Result:
     local_shutdown = {"cancelled_request", "client_disconnected", "application_disconnected"}
     timeout = bool(
@@ -142,20 +147,90 @@ def classify(
         return grade
     if grade.reason == "pre_agent_environment_timeout" and summary["calls"]:
         return verdict.unknown("disputed_execution_phase", review=True).result
-    if end.get("interrupted") or (active.stop and not end):
-        return Result(grade_validity="ungraded", category="operator_interruption")
-    if end.get("setup_error"):
-        return Result(
-            grade_validity="ungraded", category="configuration_error", reason="native_setup_failed"
-        )
     if "container_oom" in issues:
         return Result(grade_validity="under_review", category="unknown", reason="container_oom")
     if "episode_timeout" in issues:
         return Result(
             grade_validity="ungraded", category="infrastructure_failure", reason="episode_timeout"
         )
+    if "request_policy_mismatch" in issues:
+        return verdict.unknown("request_policy_mismatch", review=True).result
+    # The worker journals a stop separately from the original dispatch.
+    # A running remote job still has the original, immutable active claim.
+    operator = bool(active.stop or end.get("interruption_source") == "operator")
+    if operator and blocked_policy(issues):
+        reason = next(issue for issue in issues if blocked_policy([issue]))
+        return verdict.unknown(reason, review=True).result
+    # A pause recorded after exhaustion cannot authorize a fresh budget.
+    if grade.category == "published_limit" and not grade.complete:
+        return grade
+    exhausted = telemetry.exhaustion(summary)
+    if exhausted:
+        return exhausted
+    service = end.get("interruption_source") == "service"
+    if grade.grade_validity == "under_review" and all_items:
+        return grade
+    if (end.get("interrupted") and not service) or (active.stop and (not end or service)):
+        if grade.grade_validity == "under_review":
+            return grade
+        if operator and (grade.complete or not faults <= local_shutdown):
+            return verdict.unknown("disputed_execution_phase", review=True).result
+        return Result(grade_validity="ungraded", category="operator_interruption")
+    if end.get("setup_error"):
+        return Result(
+            grade_validity="ungraded", category="configuration_error", reason="native_setup_failed"
+        )
+    missing = grade.reason in ("missing_trial", "missing_official_report")
+    eligible = (
+        missing
+        and grade.grade_validity == "ungraded"
+        and not blocked_policy(issues)
+        and not summary["limits"]
+        and faults <= local_shutdown
+    )
+    if (service or not end) and eligible:
+        return Result(
+            grade_validity="ungraded",
+            category="infrastructure_failure",
+            reason="scheduler_interrupted",
+            retryable=not m.recipe.harbor and job.retry_allowed,
+        )
+    if end.get("host_error") in RESOURCE_ERRORS and eligible:
+        before = (
+            end.get("host_error_phase") in ("initialization", "preparation", "launch")
+            and not end.get("started_at")
+            and "exit_code" not in end
+            and not summary["calls"]
+            and not faults
+        )
+        return Result(
+            grade_validity="ungraded",
+            category="infrastructure_failure",
+            reason="prestart_resource_failure" if before else "host_resource_failure",
+            retryable=before and not m.recipe.harbor and job.retry_allowed,
+        )
     fault = telemetry.issue(job, summary, harbor=bool(m.recipe.harbor))
     if fault:
+        if fault.retryable:
+            # An unrelated transport fault cannot clear a disputed grade or
+            # protocol violation. Only an observed gap may justify a retry.
+            if blocked_policy(issues):
+                reason = next(issue for issue in issues if blocked_policy([issue]))
+                return verdict.unknown(reason, review=True).result
+            if not faults <= local_shutdown | {
+                "transient",
+                "incomplete_response",
+                "count_transport",
+            }:
+                return verdict.unknown("conflicting_request_failures", review=True).result
+            if grade.complete or all_items:
+                return verdict.unknown("disputed_execution_phase", review=True).result
+            if grade.reason not in (
+                "missing_official_report",
+                "incomplete_official_coverage",
+                "missing_official_metric",
+            ):
+                return grade
         return fault
     if grade.reason == "pre_agent_environment_timeout" and set(issues) <= {
         "missing_container",
@@ -165,19 +240,6 @@ def classify(
         return grade
     if grade.grade_validity == "under_review":
         return grade
-    if (
-        not end
-        and grade.reason in ("missing_trial", "missing_official_report")
-        and not blocked_policy(issues)
-    ):
-        # Without a documented eligible pre-agent failure, a Harbor interruption
-        # can only be restarted by explicit operator action.
-        return Result(
-            grade_validity="ungraded",
-            category="infrastructure_failure",
-            reason="scheduler_interrupted",
-            retryable=not m.recipe.harbor and job.retry_allowed,
-        )
     if issues:
         return Result(grade_validity="under_review", category="unknown", reason=issues[0])
     return grade
@@ -205,8 +267,6 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
         m.recipe.evalscope
         and m.recipe.evalscope.dataset == loca.NAME
         and "container_oom" not in issues
-        and not active.stop
-        and not end.get("interrupted")
         and episodes.timed_out(native, unit)
     ):
         issues.append("episode_timeout")
@@ -230,6 +290,7 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
             launch,
             termination_faults=faults,
             episode=episode,
+            tool_configuration=loca.configuration(unit) if episode else None,
             timeout_policy=provenance(m.recipe.definition, client=episode),
             deadline_mismatches=deadline_mismatches,
         ):
@@ -251,7 +312,12 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
             imported.result.complete or any(s["role"] == "verifier/main" for s in states)
         ):
             issues.append("unverified_verifier_dependencies")
-    selected = classify(active, job, imported.result, m, summary, end, issues)
+    all_items = (
+        bool(imported.items)
+        and len(imported.items) == imported.aggregation.get("denominator")
+        and all(item.get("grade_validity") == "valid" for item in imported.items)
+    )
+    selected = classify(active, job, imported.result, m, summary, end, issues, all_items=all_items)
     selected = Result.model_validate(
         {
             **selected.model_dump(),

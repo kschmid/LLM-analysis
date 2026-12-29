@@ -3,9 +3,10 @@
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import leases
 from .base.settings import BASE
 from .execution import FixtureRunner, Outcome, Usage, Work, local_usage, simulated_usage
-from .files import Invalid
+from .files import Invalid, directory, regular
 from .installation import Workspace
 from .outcomes import recover_outcome
 from .planning import Job
@@ -57,17 +58,13 @@ class Execution:
             self.native.runtime.verify()
 
     def stopped(self, active: Active) -> bool:
-        path = self.root / ".trials" / active.id
-        if path.is_symlink() or path.parent.is_symlink():
-            return False
-        return not path.exists() or self._reconciler().stopped(active)
+        native = leases.location(self.root, self.workspace.storage.scheduler_state, active)
+        return leases.stopped(self.root / ".trials" / active.id, native)
 
     def recover(self, active: Active, job: Job, native: Path) -> Outcome | None:
-        if (self.root / ".trials" / active.id).exists() or (
-            native / "initialization.json"
-        ).exists():
+        if directory(self.root / ".trials" / active.id) or regular(native / "initialization.json"):
             return self._reconciler().recover(active, job, native)
-        if (native / "result.json").exists():
+        if regular(native / "result.json"):
             return FixtureRunner.recover(active, job, native)
         return recover_outcome(active, job, native)
 
