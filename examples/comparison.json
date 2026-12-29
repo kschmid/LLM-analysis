@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "method": "base-observations-v1",
+  "baseline_id": "demo-original",
+  "candidate_id": "demo-quantized",
+  "performance_reference_id": "demo-original",
+  "calibration_ids": [],
+  "records": {
+    "demo-original": {
+      "id": "demo-original",
+      "manifest_sha256": "db9035e3167b3f34ad483664dfb1e64f45b4b0902817baf77cf0bd07ea6d5b29",
+      "observed_at": "2026-01-01T00:00:00Z",
+      "status": "completed",
+      "system": {
+        "model": "demo",
+        "deployment": {
+          "quantization": "fp16"
+        }
+      },
+      "definitions": {
+        "demo": true
+      },
+      "dependencies": {},
+      "capabilities": {}
+    },
+    "demo-quantized": {
+      "id": "demo-quantized",
+      "manifest_sha256": "89ee69995a2f5978b81da548264012c4269ac53e0f33ee02e950a98984e22854",
+      "observed_at": "2026-01-01T00:00:00Z",
+      "status": "completed",
+      "system": {
+        "model": "demo",
+        "deployment": {
+          "quantization": "q8"
+        }
+      },
+      "definitions": {
+        "demo": true
+      },
+      "dependencies": {},
+      "capabilities": {}
+    }
+  },
+  "varied": [
+    "deployment.quantization"
+  ],
+  "differences": [
+    {
+      "reference_id": "demo-original",
+      "compared_id": "demo-quantized",
+      "field": "deployment.quantization",
+      "baseline": "fp16",
+      "candidate": "q8",
+      "kind": "intentional"
+    }
+  ],
+  "points": [
+    {
+      "point": "demo-prefixes",
+      "reference_id": "demo-original",
+      "conditions": {
+        "family": "numerical",
+        "position": 2048
+      },
+      "metrics": {
+        "first_choice_mismatch_rate": {
+          "matched": 100,
+          "required": 100,
+          "baseline": null,
+          "candidate": null,
+          "value": 0.03,
+          "calibration": null,
+          "calibration_ids": [],
+          "missing": null,
+          "method": null
+        }
+      },
+      "evidence": [
+        "synthetic-token-choices"
+      ],
+      "samples": []
+    },
+    {
+      "point": "demo-retrieval",
+      "reference_id": "demo-original",
+      "conditions": {
+        "family": "retrieval",
+        "position": 2048
+      },
+      "metrics": {
+        "retrieval_accuracy": {
+          "matched": 100,
+          "required": 100,
+          "baseline": 0.94,
+          "candidate": 0.95,
+          "value": null,
+          "calibration": null,
+          "calibration_ids": [],
+          "missing": null,
+          "method": null
+        }
+      },
+      "evidence": [
+        "synthetic-records"
+      ],
+      "samples": []
+    }
+  ],
+  "exclusions": [],
+  "summary": {
+    "coverage": {
+      "first_choice_mismatch_rate": {
+        "matched": 100,
+        "required": 100
+      },
+      "retrieval_accuracy": {
+        "matched": 100,
+        "required": 100
+      }
+    },
+    "synthetic": true
+  },
+  "comparison_id": "fe59e14b87ef7b3910e4ca0fa2fb80d02370661623f63235b3c4a349ec296293"
+}

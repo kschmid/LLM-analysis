@@ -8,14 +8,19 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel
+
 from . import __version__
+from .analysis import commands as offline
+from .analysis.evaluate import EvaluationOutput
+from .analysis.model import Comparison
 from .application import application, executor_id
 from .base.corpus import generate, preserve
 from .base.replay import update_profile
 from .base.settings import MeasurementProfile
 from .bench.collection import Collection, initialize_set
 from .bench.prepare import initialize
-from .config import Plan, Resources, Schema, Storage
+from .config import Plan, Resources, Storage
 from .execution import simulated_usage
 from .files import Conflict, CoreError, Invalid, load_config, loads, validate
 from .generation import RequestWindow
@@ -31,8 +36,10 @@ from .state import FINISHED, LivePlan, Receipt, ReceiptEnvelope, Snapshot
 from .status import archived_status
 from .storage import Archive, Manifest, storage_at, verify
 
-CONTRACTS: dict[str, type[Schema]] = {
+CONTRACTS: dict[str, type[BaseModel]] = {
     **SCHEMAS,
+    "comparison": Comparison,
+    "evaluation": EvaluationOutput,
     "init-set": Collection,
     "storage-query": Query,
     "result": Result,
@@ -49,8 +56,16 @@ CONTRACTS: dict[str, type[Schema]] = {
 }
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        if self.prog == "llm-analysis evaluate":
+            print(message, file=sys.stderr)
+            raise SystemExit(offline.failure("invalid_arguments"))
+        super().error(message)
+
+
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="llm-analysis", description=__doc__)
+    p = Parser(prog="llm-analysis", description=__doc__)
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument(
         "--root",
@@ -147,6 +162,7 @@ def parser() -> argparse.ArgumentParser:
     verify_cmd = commands.add_parser("verify", help="check the integrity of a portable archive")
     verify_cmd.add_argument("directory", type=Path)
     commands.add_parser("catalog", help="rebuild the global results CSV from verified archives")
+    offline.arguments(commands)
     return p
 
 
@@ -375,7 +391,11 @@ async def _submit(args: argparse.Namespace, config: Path) -> int:
 async def run(args: argparse.Namespace) -> int:
     config = args.config or (args.root / "installation.yaml")
     action = args.action
-    if action == "schema":
+    if action == "evaluate":
+        return offline.run_evaluate(args)
+    if action == "compare":
+        _json(offline.run_compare(args))
+    elif action == "schema":
         _json(CONTRACTS[args.kind].model_json_schema())
     elif action == "validate":
         if args.kind == "installation":
@@ -505,7 +525,13 @@ async def run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    args = parser().parse_args()
+    main_parser = parser()
+    args, extra = main_parser.parse_known_args()
+    if extra:
+        if args.action == "evaluate":
+            print("Unexpected evaluation arguments", file=sys.stderr)
+            return offline.failure("invalid_arguments")
+        main_parser.error("unrecognized arguments: " + " ".join(extra))
     try:
         return asyncio.run(run(args))
     except (CoreError, ValueError, OSError) as exc:

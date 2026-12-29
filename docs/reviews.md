@@ -88,3 +88,16 @@ An independent reviewer tested five staged revisions against the [storage requir
 An isolated Debian guest initialized two synthetic releases using unmodified Harbor and EvalScope. A stopped container blocked removal of a test image. After container cleanup, one verified export restored the exact original ID and build tag. Removing the export left the runtime image intact. Initialization detected a missing dataset and restored the same bytes. In a separate SSH exercise the coordinator identified the three remote inputs used by an earlier 478-file archive. A new worker registered before its first job, refused live removal and retired one selected test file after shutdown. The 0.5.1 upgrade test retained both grades across a pause and restart.
 
 All 917 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 208 focused tests. Ruff, mypy, source distribution, installed wheel, loopback measurement, reuse, profile export and guide checks passed.
+
+## Offline base comparison and evaluation 0.6.0
+
+Independent review exercised three snapshots, with extra synthetic archives and independent arithmetic checks. The review found and the implementation corrected several ways a comparison could give misleading results.
+
+- Missing candidate probes now preserve every baseline stream, slot, layout, prefix, insertion position and metric denominator. Valid answers survive unavailable concurrency evidence. Capacity requires evidence of the full output reservation even when the prompt also serves as a lookup.
+- Both concurrent and isolated observations must qualify for calibration. A changed server fingerprint cannot inflate a tolerance. A changed cache state excludes that repeat and records the reason.
+- Comparisons preserve tool argument types and the original source times for reused observations. Per-stream vision timings, actual work, cached lengths and timing sources prevent incompatible speed claims.
+- Exact fractions preserve decisions at threshold boundaries. The reviewer independently checked 17,575 relative-loss decisions and 100 percentile calculations. The CLI schema covers all six exit codes, including malformed input.
+
+The same portable 0.5.2 archives produced the same comparison checksum on macOS, x86-64 Debian and ARM64 Debian under emulation. The injected change after a peer exited was confined to slot 2, step 2. First choices stayed identical. Separate tests exercised a complete passing implementation policy without GPQA, a missing calibration, shorter grids, unavailable probabilities and two offline decisions after removing the synthetic source directories. The installed wheel passed its loopback measurement, export and reuse checks. A plan paused by 0.5.2 resumed with both grades verified.
+
+All 998 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 80 focused tests and the additional cache exclusion regression. Ruff, mypy, source distribution, wheel, schema and guide checks passed.

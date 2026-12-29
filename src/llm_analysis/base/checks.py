@@ -125,6 +125,17 @@ def _performance(case: Case, answers: list[Reply], wall: float) -> Json:
         "wall_seconds": wall,
         "actual_output_tokens": [r.generated_tokens for r in answers],
     }
+    intervals = [
+        [r.batch_offset_seconds, r.batch_offset_seconds + r.latency_seconds]
+        for r in answers
+        if r.batch_offset_seconds is not None
+    ]
+    if intervals and len(intervals) == len(answers):
+        metrics["client_intervals_seconds"] = intervals
+        # The interval intersection proves simultaneous client requests only.
+        metrics["client_overlap_seconds"] = max(
+            0.0, min(end for _, end in intervals) - max(start for start, _ in intervals)
+        )
     complete = all(r.generated_tokens is not None for r in answers)
     if complete and wall > 0:
         metrics["aggregate_tokens_per_second"] = (
@@ -150,7 +161,10 @@ def _performance(case: Case, answers: list[Reply], wall: float) -> Json:
     ]
     metrics["cached_tokens"] = [r.cached_tokens for r in answers]
     if case.scenario in ("vision", "mixed_vision"):
-        metrics["vision_latency_ms"] = answers[0].latency_seconds * 1000
+        image_count = 1 if case.scenario == "mixed_vision" else len(answers)
+        metrics["vision_stream_latency_ms"] = metrics["latency_ms"][:image_count]
+        if image_count == 1:
+            metrics["vision_latency_ms"] = metrics["vision_stream_latency_ms"][0]
     if case.scenario == "lookup":
         metrics["lookup_latency_ms"] = wall * 1000
     metrics["cache_verified"] = (

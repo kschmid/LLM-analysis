@@ -1,24 +1,78 @@
 {
   "schema_version": 1,
-  "comparison_id": "demo-comparison",
+  "comparison_id": "fe59e14b87ef7b3910e4ca0fa2fb80d02370661623f63235b3c4a349ec296293",
   "baseline_id": "demo-original",
   "candidate_id": "demo-quantized",
-  "policy": {"id": "quantization", "version": 1},
+  "policy": {
+    "schema_version": 1,
+    "id": "quantization",
+    "version": 1,
+    "mode": "evaluate",
+    "metrics": null,
+    "rules": {
+      "first_choice_mismatch_rate": {
+        "max_value": 0.05,
+        "max_loss": null,
+        "warn_above": 0.02,
+        "direction": null,
+        "unit": null
+      },
+      "retrieval_accuracy": {
+        "max_value": null,
+        "max_loss": 0.03,
+        "warn_above": 0.01,
+        "direction": "higher",
+        "unit": "absolute"
+      }
+    }
+  },
+  "policy_sha256": "bfd12248ad14d3393b70ee886f2c5162ed8f18c567765de624ed0dc032eab12f",
   "status": "warning",
   "exit_code": 1,
   "results": [
     {
-      "metric": "first_choice_mismatch_rate", "point": "demo-prefixes",
-      "matched": 100, "required": 100, "value": 0.03,
-      "warn_above": 0.02, "limit": 0.05,
-      "status": "warning", "reason": "warning_limit_exceeded"
+      "schema_version": 1,
+      "metric": "first_choice_mismatch_rate",
+      "point": "demo-prefixes",
+      "reference_id": "demo-original",
+      "matched": 100,
+      "required": 100,
+      "status": "warning",
+      "reason": "warning_limit_exceeded",
+      "baseline": null,
+      "candidate": null,
+      "value": 0.03,
+      "unit": "fraction",
+      "warn_above": 0.02,
+      "limit": 0.05,
+      "calibration_ids": [],
+      "evidence": [
+        "synthetic-token-choices"
+      ],
+      "missing": null
     },
     {
-      "metric": "retrieval_accuracy", "point": "demo-retrieval",
-      "matched": 100, "required": 100, "baseline": 0.94, "candidate": 0.95,
-      "value": -0.01, "warn_above": 0.01, "limit": 0.03,
-      "status": "improved", "reason": "lower_loss"
+      "schema_version": 1,
+      "metric": "retrieval_accuracy",
+      "point": "demo-retrieval",
+      "reference_id": "demo-original",
+      "matched": 100,
+      "required": 100,
+      "status": "improved",
+      "reason": "lower_loss",
+      "baseline": 0.94,
+      "candidate": 0.95,
+      "value": -0.01,
+      "unit": "fraction",
+      "warn_above": 0.01,
+      "limit": 0.03,
+      "calibration_ids": [],
+      "evidence": [
+        "synthetic-records"
+      ],
+      "missing": null
     }
   ],
-  "exclusions": []
+  "exclusions": [],
+  "evaluation_id": "1dcc298a4eb98ced9de868c7d8c9bbb20ace1bd91ce649e313803c5a6f069ab8"
 }

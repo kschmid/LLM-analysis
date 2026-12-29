@@ -1,13 +1,15 @@
 schema_version: 1
 id: performance
-version: 1
+version: 2
 mode: evaluate
 rules:
   first_choice_mismatch_rate: {max_value: 0}
   mean_estimated_kl: {max_value: reference_self_variation}
   max_abs_logprob_change: {max_value: reference_self_variation}
   deterministic_mismatch_rate: {max_value: 0}
+  verified_capacity: {direction: higher, max_loss: 0, unit: absolute}
   retrieval_accuracy: {direction: higher, max_loss: 0, unit: absolute}
+  aggregate_tokens_per_second: {direction: higher, warn_above: 0.02, max_loss: 0.05, unit: relative}
   prefill_tokens_per_second: {direction: higher, warn_above: 0.02, max_loss: 0.05, unit: relative}
   decode_tokens_per_second: {direction: higher, warn_above: 0.02, max_loss: 0.05, unit: relative}
   vision_latency_ms: {direction: lower, warn_above: 0.05, max_loss: 0.10, unit: relative}

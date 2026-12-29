@@ -53,6 +53,23 @@ class Policy(Versioned):
         describe = self.mode == "describe"
         if describe != (self.metrics is not None) or describe == (self.rules is not None):
             raise ValueError("describe needs metrics, evaluate needs rules")
+        from .metrics import METRICS
+
+        requested = self.metrics or list(self.rules or {})
+        if len(set(requested)) != len(requested) or set(requested) - METRICS.keys():
+            raise ValueError("Unknown or repeated policy metric")
+        for name, rule in (self.rules or {}).items():
+            metric = METRICS[name]
+            if metric.direct != (rule.max_value is not None):
+                raise ValueError("Use max_value for differences and max_loss for paired metrics")
+            if rule.direction != metric.direction:
+                raise ValueError("Metric direction conflicts with its definition")
+            if rule.max_value == "reference_self_variation" and not metric.calibrated:
+                raise ValueError("This metric has no reference calibration")
+            if metric.unit == "fraction" and rule.unit != "relative":
+                for boundary in (rule.max_value, rule.max_loss, rule.warn_above):
+                    if isinstance(boundary, float) and boundary > 1:
+                        raise ValueError("Fraction limits must be between zero and one")
         return self
 
 

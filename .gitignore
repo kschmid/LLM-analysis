@@ -27,6 +27,7 @@ endpoints/
 !/examples/benchmark.yaml
 !/examples/endpoint-incident.json
 !/examples/environments.yaml
+!/examples/comparison.json
 !/examples/evaluation.json
 !/examples/hosted.yaml
 !/examples/identity.yaml

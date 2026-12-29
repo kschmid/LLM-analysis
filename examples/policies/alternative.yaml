@@ -1,5 +1,5 @@
 schema_version: 1
 id: alternative
-version: 1
+version: 2
 mode: describe
-metrics: [benchmark_accuracy, retrieval_accuracy, client_latency_ms]
+metrics: [benchmark_accuracy, deterministic_mismatch_rate, functional_accuracy, retrieval_accuracy, client_latency_ms]

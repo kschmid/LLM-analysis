@@ -2,7 +2,7 @@
 
 LLM Analysis is designed to compare language model deployments across machines, engine versions, quantizations and hosted APIs. A saved measurement should let you reassess a result even after the original endpoint goes offline.
 
-**Version 0.5.2** includes the shared scheduler, filesystem archives and [base measurements](docs/measurements.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. [Manage shared storage](docs/storage.md) to initialize a set of releases or inspect which plans and archives use an artifact. [Run prepared benchmarks](docs/execution.md) with an external Harbor or EvalScope installation on a compatible Linux worker. The scheduler checks native grades against the requests and records per-item results, including [vision and SciCode-Verified grades](docs/execution.md#evalscope-grading) and [LOCA episodes](docs/execution.md#loca-episodes).
+**Version 0.6.0** includes the shared scheduler, filesystem archives, [base measurements](docs/measurements.md) and [offline evaluation](docs/comparison.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. [Manage shared storage](docs/storage.md) to initialize a set of releases or inspect which plans and archives use an artifact. [Run prepared benchmarks](docs/execution.md) with an external Harbor or EvalScope installation on a compatible Linux worker. The scheduler checks native grades against the requests and records per-item results, including [vision and SciCode-Verified grades](docs/execution.md#evalscope-grading) and [LOCA episodes](docs/execution.md#loca-episodes).
 
 ## Run the offline example
 
@@ -89,12 +89,18 @@ llm-analysis resume PLAN_ID
 
 B trusts the declared endpoint profile without running A. Moving a service to a new hostname or port preserves [measurement identity](architecture/LLM-ANALYSIS.md#measurement-identity-and-reuse). The [example cases](examples/identity.yaml) show how an engine upgrade prevents reuse while both versions remain searchable together.
 
-## Planned evaluation of archived measurements
+## Evaluating archived measurements
 
 [Benchmark-specific analysis](architecture/B-ESTABLISHED-BENCHMARKING.md#10-benchmark-specific-analysis) preserves official scoring rules. The [report settings](examples/benchmark-analysis.yaml) and [sample results](examples/benchmark-results.json) show how counted failures and excluded errors affect a fallback score.
 
-The design applies a [versioned policy](architecture/LLM-ANALYSIS.md#evaluation-policies) to a saved comparison. The [four sample policies](examples/policies) cover implementation updates, quantization, performance optimization and comparisons with alternative models or hosted APIs.
+Use [compare and evaluate](docs/comparison.md) to apply a [versioned policy](architecture/LLM-ANALYSIS.md#evaluation-policies) to a saved comparison of two base measurements. The [four sample policies](examples/policies) cover implementation updates, quantization, performance optimization and comparisons with alternative models or hosted APIs.
 
-The proposed [exit codes and JSON contract](architecture/LLM-ANALYSIS.md#machine-readable-evaluation-results) reserve exit code zero for acceptance. The [example result](examples/evaluation.json) shows a warning for changed token choices alongside improved retrieval accuracy.
+Try the [synthetic comparison](examples/comparison.json) offline. Expect a warning with exit code 1.
+
+```sh
+llm-analysis evaluate examples/comparison.json --policy examples/policies/quantization.yaml
+```
+
+The [exit codes and JSON contract](architecture/LLM-ANALYSIS.md#machine-readable-evaluation-results) reserve exit code zero for acceptance. The [example result](examples/evaluation.json) shows a warning for changed token choices alongside improved retrieval accuracy.
 
 See [Acknowledgements](ACKNOWLEDGMENTS.md) for source attribution and dependencies.

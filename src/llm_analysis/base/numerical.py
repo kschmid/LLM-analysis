@@ -143,7 +143,7 @@ def layout(
     return requests
 
 
-def decode_samples(request: Json, reply: Reply, codec: Codec) -> list[Json]:
+def decode_samples(request: Json, reply: Reply, codec: Codec | None) -> list[Json]:
     """Accept only a complete trace for the requested physical slots and tokens."""
     streams = request["streams"]
     by_slot = {s["slot"]: s for s in streams}

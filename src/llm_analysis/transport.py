@@ -53,6 +53,7 @@ class Reply:
     decode_tokens_per_second: float | None = None
     trace: Json = field(default_factory=dict)
     fingerprint: str | None = None
+    batch_offset_seconds: float | None = None
 
     def add(self, data: Json, elapsed: float, *, streaming: bool) -> None:
         self.raw.append(data)
@@ -310,6 +311,7 @@ class Connection:
         size: int,
         trace: bool,
         stream_packet: Callable[[Json], Awaitable[None]] | None = None,
+        batch_start: float | None = None,
     ) -> Reply:
         reply = Reply()
         headers = {"Content-Type": "application/json"}
@@ -379,6 +381,7 @@ class Connection:
         if self._secret and self._echoed_stream(reply):
             reply = Reply(status=reply.status, error="sensitive_response_discarded")
         reply.finish_timing(time.perf_counter() - start)
+        reply.batch_offset_seconds = start - batch_start if batch_start is not None else None
         return reply
 
     async def batch(
@@ -398,6 +401,7 @@ class Connection:
                             index=index,
                             size=len(payloads),
                             trace=trace,
+                            batch_start=start,
                         )
                     )
                 )
