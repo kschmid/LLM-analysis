@@ -291,6 +291,19 @@ def resolve_sandbox(benchmark: Any, config: Any, *, build: bool) -> dict:
     ):
         raise ValueError("single Docker sandbox required")
     result = {"settings": effective}
+    if config.datasets[0] == "loca_bench_256k":
+        if "memory_limit" in (benchmark.sandbox_config or {}):
+            result["benchmark_memory"] = benchmark.sandbox_config["memory_limit"]
+        resources = importlib.import_module("importlib.resources")
+        dockerfile = (
+            resources.files("evalscope.benchmarks.loca_bench_256k")
+            .joinpath("Dockerfile")
+            .read_bytes()
+        )
+        destination = Path("provider-build")
+        destination.mkdir(exist_ok=True)
+        (destination / "Dockerfile").write_bytes(dockerfile)
+        result["dockerfile"] = hashlib.sha256(dockerfile).hexdigest()
     if config.datasets[0] == "scicode_verified":
         spec = benchmark.get_sandbox_image_spec()
         info = importlib.import_module(
@@ -330,17 +343,40 @@ def evalscope(path: Path, *, attest: bool = False, build: bool = False) -> dict:
     if len(config.datasets) != 1 or config.limit is not None or config.repeats != 1:
         raise ValueError("selection does not describe one complete native draw")
     benchmark = registry.get_benchmark(name, config=config)
-    if Path(benchmark.dataset_id).resolve() != Path("data").resolve():
+    path_name = options["dataset_args"][name]["local_path"]
+    if path_name != "data" and (
+        name != "loca_bench_256k" or not re.fullmatch("episode-[0-9]+", path_name)
+    ):
+        raise ValueError("unexpected local data selection")
+    if Path(benchmark.dataset_id).resolve() != Path(path_name).resolve():
         raise ValueError("local dataset argument ignored")
     random.seed(config.seed)
     importlib.import_module("evalscope.utils.model_utils").seed_everything(config.seed)
     data = benchmark.load_dataset()
     sandbox = None
-    if name == "scicode_verified":
+    if name in {"scicode_verified", "loca_bench_256k"}:
         sandbox = resolve_sandbox(benchmark, config, build=build)
         if build:
             return sandbox
     source_media = raw_media(name, benchmark)
+    episodes: dict[str, list[dict]] = {}
+    raw = {}
+    if name == "loca_bench_256k":
+        hub = importlib.import_module("evalscope.api.dataset").DatasetHub(
+            data_id_or_path=benchmark.dataset_id,
+            data_source=benchmark.dataset_hub,
+            revision=benchmark.dataset_revision,
+            trust_remote=False,
+        )
+        with hub.load(subset=benchmark.default_subset, split=benchmark.eval_split) as source:
+            for row in source:
+                if row["name"] not in benchmark.subset_list:
+                    continue
+                conf = json.loads(row["configuration_json"])
+                key = (row["name"], conf["env_params"]["seed"])
+                if type(key[1]) is not int or key in raw:
+                    raise ValueError("invalid or duplicate LOCA episode")
+                raw[key] = row
     samples = {}
     problems: list[str] = []
     identities = {}
@@ -360,6 +396,13 @@ def evalscope(path: Path, *, attest: bool = False, build: bool = False) -> dict:
                     message.pop("id", None)
             record.pop("id", None)
             match_media(name, subset, record, source_media)
+            if name == "loca_bench_256k":
+                record.pop("group_id", None)
+                meta = record["metadata"]
+                row = raw.pop((subset, meta["seed"]))
+                if json.loads(row["configuration_json"]) != meta["configuration"]:
+                    raise ValueError("native environment configuration changed")
+                episodes.setdefault(subset, []).append(row)
             if name == "scicode_verified":
                 # EvalScope re-numbers both positions when selecting one problem.
                 record.pop("group_id", None)
@@ -392,6 +435,8 @@ def evalscope(path: Path, *, attest: bool = False, build: bool = False) -> dict:
                     }
                 )
         identities[subset] = fingerprints
+    if raw:
+        raise ValueError("LOCA source rows dropped during rendering")
     if source_media:
         raise ValueError("vision records dropped during rendering")
     if attest:
@@ -407,6 +452,7 @@ def evalscope(path: Path, *, attest: bool = False, build: bool = False) -> dict:
     return {
         "settings": resolved,
         **({"problems": problems} if problems else {}),
+        **({"episodes": episodes} if episodes else {}),
         **({"sandbox": sandbox} if sandbox else {}),
         "definition": definition,
         "samples": samples,
@@ -494,6 +540,22 @@ def replay_science(config: Any, source_root: Path) -> dict:
     return proofs
 
 
+def replay_episode(path: Path, model: str) -> dict:
+    """Ask the installed converter to interpret native calls, errors and reasoning again."""
+    trajectory = json.loads(path.read_text())
+    history = trajectory["conversation"]["full_messages_history"]
+    fingerprint = identity(history)
+    for entry in history:
+        if entry.get("tool_calls") is None:
+            entry.pop("tool_calls", None)
+    messages = importlib.import_module("evalscope.models.utils.openai").chat_messages_from_openai(
+        model, history
+    )
+    final = next(m.text for m in reversed(messages) if m.role == "assistant")
+    reviews = [m.model_dump(mode="json", exclude={"id"}) for m in messages]
+    return {"trajectory": fingerprint, "messages": identity(reviews), "answer": identity(final)}
+
+
 def main() -> None:
     match sys.argv[1:]:
         case ["roster", name, ref]:
@@ -502,12 +564,14 @@ def main() -> None:
             response = evalscope(Path(filename), attest=True)
         case ["build-sandbox", filename]:
             response = evalscope(Path(filename), build=True)
+        case ["loca-replay", trajectory, model]:
+            response = replay_episode(Path(trajectory), model)
         case ["science-replay", filename, root]:
             module = importlib.import_module("evalscope")
             response = replay_science(
                 module.TaskConfig(**json.loads(Path(filename).read_text())), Path(root)
             )
-        case ["science-units", filename]:
+        case ["science-units" | "loca-units", filename]:
             response = {
                 "units": [evalscope(Path(f)) for f in json.loads(Path(filename).read_text())]
             }

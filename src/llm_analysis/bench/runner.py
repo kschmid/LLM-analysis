@@ -18,7 +18,7 @@ from ..files import CoreError, IntegrityError, Invalid, mkdir, now, write_json
 from ..installation import Workspace
 from ..planning import Job
 from ..state import Active
-from . import collect, host, launch, ownership
+from . import collect, host, launch, loca, ownership
 from .guard import Guard
 from .models import Manifest
 from .qualification import Qualification
@@ -113,8 +113,14 @@ class NativeRunner:
             guard = (
                 Guard(owner, scratch, work.native, m, m.units[work.job.task]) if m.images else None
             )
-            relay = Relay(work, sockets) if requires_model(m) else None
-            model = sockets / "model.sock"
+            episode = (
+                loca.configuration(m.units[work.job.task])
+                if m.recipe.evalscope and m.recipe.evalscope.dataset == loca.NAME
+                else None
+            )
+            directory_path = loca.bridge(scratch, sockets) if episode is not None else sockets
+            relay = Relay(work, directory_path, episode=episode) if requires_model(m) else None
+            model = directory_path / "model.sock"
             try:
                 async with contextlib.AsyncExitStack() as stack:
                     if relay:
@@ -158,6 +164,21 @@ class NativeRunner:
                     monitors = [asyncio.create_task(track(self.runtime, work, process, guard))]
                     if guard:
                         monitors.append(asyncio.create_task(guard.monitor()))
+                    if relay and episode is not None:
+
+                        async def stop_on_policy_error(
+                            stop: asyncio.Event, child: asyncio.subprocess.Process
+                        ) -> None:
+                            await stop.wait()
+                            if child.returncode is None:
+                                with contextlib.suppress(ProcessLookupError):
+                                    child.kill()
+
+                        assert guard
+                        for event in (relay.abort, guard.episode_oom):
+                            monitors.append(
+                                asyncio.create_task(stop_on_policy_error(event, process))
+                            )
                     try:
                         end["exit_code"] = await process.wait()
                     finally:

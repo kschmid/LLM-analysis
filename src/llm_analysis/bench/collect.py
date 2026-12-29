@@ -19,7 +19,7 @@ from ..outcomes import recover_outcome, seal
 from ..planning import Job
 from ..protocols import Result
 from ..state import Active, evidence_files
-from . import enclave, network, ownership, telemetry, verdict
+from . import enclave, episodes, loca, network, ownership, telemetry, verdict
 from .attribution import verify_requests
 from .images import docker
 from .models import Locked, Manifest, Unit
@@ -143,11 +143,15 @@ def classify(
         return Result(
             grade_validity="ungraded", category="configuration_error", reason="native_setup_failed"
         )
+    if "container_oom" in issues:
+        return Result(grade_validity="under_review", category="unknown", reason="container_oom")
+    if "episode_timeout" in issues:
+        return Result(
+            grade_validity="ungraded", category="infrastructure_failure", reason="episode_timeout"
+        )
     fault = telemetry.issue(job, summary, harbor=bool(m.recipe.harbor))
     if fault:
         return fault
-    if "container_oom" in issues:
-        return Result(grade_validity="under_review", category="unknown", reason="container_oom")
     if grade.reason == "pre_agent_environment_timeout" and set(issues) <= {
         "missing_container",
         "missing_inference",
@@ -192,6 +196,15 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
     summary["faults"] = sorted(set([*summary["faults"], *end.get("model_failures", [])]))
     series = telemetry.containers(native)
     issues = check_sandboxes(native, m, unit, series)
+    if (
+        m.recipe.evalscope
+        and m.recipe.evalscope.dataset == loca.NAME
+        and "container_oom" not in issues
+        and not active.stop
+        and not end.get("interrupted")
+        and episodes.timed_out(native, unit)
+    ):
+        issues.append("episode_timeout")
     blocked = [
         row for f in (native / "docker").glob("*.json") if "blocked" in (row := read_json(f))
     ]
@@ -280,11 +293,14 @@ def finish(
                 quiesce(owner, native)
             preserve(scratch, native)
             spec = locked.manifest.recipe.evalscope
-            if runtime and spec and spec.dataset == "scicode_verified":
+            if spec and spec.dataset == loca.NAME:
+                loca.collect(native, locked.manifest.units[job.task], owner)
+            if runtime and spec and spec.dataset in {"scicode_verified", loca.NAME}:
                 pair = runtime.workspace.prepared.get(job.benchmark)
                 if pair and pair[0].sha256 == locked.sha256:
                     try:
-                        enclave.replay(
+                        replay = loca.replay if spec.dataset == loca.NAME else enclave.replay
+                        replay(
                             native,
                             locked,
                             locked.manifest.units[job.task],

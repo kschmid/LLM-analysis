@@ -12,7 +12,7 @@ from uuid import uuid4
 import httpx
 
 from .config import EndpointProfile, Generation, Interface
-from .files import Invalid, loads, now
+from .files import Invalid, canonical, loads, now
 
 Json = dict[str, Any]
 
@@ -102,7 +102,10 @@ class Reply:
                 self.tool_calls.append({"name": "", "arguments": ""})
             fields = call["function"]
             for key in ("name", "arguments"):
-                self.tool_calls[slot][key] += fields.get(key) or ""
+                value = fields.get(key)
+                if not streaming and key == "arguments" and isinstance(value, dict):
+                    value = canonical(value).decode()
+                self.tool_calls[slot][key] += value or ""
         self.finish = choice.get("finish_reason") or self.finish
 
     def failure(self, data: Json) -> None:

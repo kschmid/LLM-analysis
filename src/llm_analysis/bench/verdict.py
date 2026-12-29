@@ -7,7 +7,9 @@ from typing import Any
 
 from ..files import IntegrityError, Invalid, file_digest, loads, read_json
 from ..protocols import Result
+from . import loca
 from .attribution import SingleTurn
+from .episodes import Episodes
 from .evalscope import MODEL
 from .models import Manifest, Unit
 from .science import Science
@@ -181,9 +183,19 @@ def item_score(dataset: str, metric: str, values: dict, metadata: dict) -> float
     return actual
 
 
+def attributor(
+    name: str, folder: Path, unit: Unit, *, partial: bool = False
+) -> SingleTurn | Science | Episodes:
+    if name == "scicode_verified":
+        return Science(folder, unit, partial=partial)
+    if name == loca.NAME:
+        return Episodes(folder, unit, partial=partial)
+    return SingleTurn(folder, unit, partial=partial)
+
+
 def checked_sample(
     unit: Unit,
-    attribution: SingleTurn | Science,
+    attribution: SingleTurn | Science | Episodes,
     dataset: str,
     metric: str,
     subset: str,
@@ -277,11 +289,7 @@ def partial(
         return unknown("unexpected_official_selection", review=True)
     if not any((root / "reviews").glob("*/*.jsonl")):
         return missing
-    attribution = (
-        Science(folder, unit, partial=True)
-        if spec.dataset == "scicode_verified"
-        else SingleTurn(folder, unit, partial=True)
-    )
+    attribution = attributor(spec.dataset, folder, unit, partial=True)
     items = []
     for subset, ids in unit.samples.items():
         name = f"{spec.dataset}_{subset}.jsonl"
@@ -399,9 +407,7 @@ def evalscope(folder: Path, m: Manifest, unit: Unit) -> Verdict:
     }
     if any(set(group) != set(files) for group in paths.values()):
         return partial(folder, m, unit, "unexpected_official_selection")
-    attribution = (
-        Science(folder, unit) if spec.dataset == "scicode_verified" else SingleTurn(folder, unit)
-    )
+    attribution = attributor(spec.dataset, folder, unit, partial=False)
     items = []
     for name, subset in files.items():
         review = jsonlines(paths["reviews"][name])
@@ -427,7 +433,7 @@ def evalscope(folder: Path, m: Manifest, unit: Unit) -> Verdict:
                 return partial(folder, m, unit, "unverified_sample")
     secondary_metrics(spec.dataset, report["metrics"], items)
     auxiliary = {}
-    if isinstance(attribution, Science):
+    if isinstance(attribution, (Science, Episodes)):
         auxiliary = attribution.summary(report["metrics"], items)
     reported = score(metric["score"])
     if identity["aggregation"] == "mean":

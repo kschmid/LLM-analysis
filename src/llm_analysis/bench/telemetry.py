@@ -46,6 +46,12 @@ def usage(path: Path) -> dict[str, Any]:
 def issue(job: Job, summary: dict, *, harbor: bool) -> Result | None:
     faults = summary["faults"]
     if faults:
+        if set(faults) == {"tool_budget_exhausted"}:
+            return Result(
+                grade_validity="ungraded",
+                category="published_limit",
+                reason="tool_budget_exhausted",
+            )
         if set(faults).issubset({"client_disconnected", "cancelled_request"}):
             return Result(
                 grade_validity="ungraded",
@@ -113,7 +119,7 @@ def observations(job: Job, series: dict[str, list[dict]], *, complete: bool) -> 
         peak = max(r["memory_peak_bytes"] for r in rows)
         capacity = max(cpu, default=0)
         throttling = rows[-1].get("throttled_usec")
-        oom = max(r["events"].get("oom", 0) for r in rows)
+        oom = max(r["events"].get(field, 0) for r in rows for field in ("oom", "oom_kill"))
         for phase, components in job.requirements.phases.items():
             if not any(c.id == key for c in components):
                 continue

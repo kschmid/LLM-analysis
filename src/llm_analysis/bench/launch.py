@@ -6,7 +6,7 @@ from typing import Any
 
 from ..execution import Work
 from ..files import IntegrityError, Invalid, digest, write_json
-from . import compose, enclave, host, images, snapshots
+from . import compose, enclave, host, images, loca, snapshots
 from .models import Locked, Unit, checked_path
 from .qualification import Qualification, check_software, native_limits
 from .relay import compatible, requires_model
@@ -37,13 +37,26 @@ def command(
             }
         args += [str(venv / "bin/harbor"), "run", "--config", "job.json"]
     else:
+        if m.recipe.evalscope and m.recipe.evalscope.dataset == loca.NAME:
+            claim = work.active.claim
+            if (
+                not claim.exclusive
+                or claim.context < loca.CONTEXT
+                or claim.reserved_parallelism != 1
+                or claim.streams != 1
+            ):
+                raise Invalid("LOCA requires an exclusive 262144-token stream")
+            loca.materialize(scratch, unit.native["selection"])
         config = unit.native["requested"]
         args += [str(Path(__file__).with_name("probe.py")), "execute", "job.json"]
     write_json(scratch / "job.json", config, replace=False)
     if m.recipe.evalscope:
         actual = host.probe(venv, scratch, "attest", "job.json")
         proofs = actual["proofs"]
-        enclave.attest(scratch, actual, unit, m)
+        if m.recipe.evalscope.dataset == loca.NAME:
+            loca.attest(actual, unit, m)
+        else:
+            enclave.attest(scratch, actual, unit, m)
         if set(proofs) != set(unit.samples) or any(
             [row["id"] for row in rows] != unit.samples[subset]
             or [row["identity"] for row in rows] != unit.native["identities"][subset]

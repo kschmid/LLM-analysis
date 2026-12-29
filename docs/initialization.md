@@ -57,6 +57,7 @@ Supply a complete local dataset snapshot in the format expected by the native ad
 | KINA | `dataset: kina` with the test split and complete option and answer metadata. |
 | MMMU-Pro | `dataset: mmmu_pro` with native configuration `standard (4 options)`, test split, embedded images and subject metadata. The selectable subsets are subjects. |
 | MeasureBench | [Real-world split](../examples/measurebench-recipe.yaml) with embedded images and per-question evaluator specifications. |
+| LOCA 256K | [Episode recipe](../examples/loca-recipe.yaml) with the original `default_test.jsonl`. Keep `name`, `env_class` and `configuration_json` from the local EvalScope export. |
 | SciCode-Verified | [Science recipe](../examples/scicode-recipe.yaml) with `data/problems_test.jsonl` and `test_data_cleaned.h5` under the source directory. Use the official prompt mode with both grading environments. |
 
 For a sandbox install `uv venv local/evalscope-sandbox` and `uv pip install --python local/evalscope-sandbox/bin/python 'evalscope[sandbox]==1.16.0' openai httpx`. The tested installation resolved ms-enclave 0.0.9. Keep external environments isolated. Check the [no-swap instructions](../architecture/B-ESTABLISHED-BENCHMARKING.md#enforcing-a-no-swap-policy-for-benchmark-containers) and configure the worker's Docker capability. The runner and the SciCode verifier are offline. This integration resolves CPU and memory from the installed Docker sandbox settings. In the tested installation these were two vCPUs and 4 GiB, plus the separate runner reservation.
@@ -66,3 +67,13 @@ During `init --apply`, EvalScope prepares its own content-addressed image. LLM A
 For SciCode-Verified, each problem gets a separate scheduler task and a fresh verifier. Use the original problem ID as a quoted string in `tasks`. A selection containing unknown IDs fails. Initialization checks the fingerprint of each individual selection against the corresponding full-set example. EvalScope assigns new positional indices on selection. The stable problem ID, step IDs, prompts, tests and metadata remain part of the fingerprint.
 
 MMMU-Pro and MeasureBench initialization checks the raw split roster against the rendered prompts. Missing items, missing image placeholders, undecodable embedded images and invalid target intervals stop preparation.
+
+### LOCA preparation
+
+Initialize the [LOCA recipe](../examples/loca-recipe.yaml) once with Docker and the sandbox extra. Init resolves every seed as a separate task, for example `ExampleEnv.42`. It checks each single-row selection against the complete loader output. Omit `tasks` to schedule the entire selection. The example uses a synthetic revision. Reference the exact revision of the export you supply.
+
+The installed adapter supplies a Dockerfile that fetches a specific upstream commit. A dependency layer caches the tokenizer, the Node tools, the two `uvx` tools and the internal MCP project. It checks the MCP interfaces offline. The image ID and build inputs are part of the lock. A new initialization may resolve different dependency versions. Reuse an existing verified lock and its image to repeat a measurement. Rebuilds with changed identities require separate measurements.
+
+Use a profile with one stream supporting at least 262,144 tokens. Use the runner's default offline policy and configure a Docker worker with the no-swap parent. LOCA receives one exclusive endpoint reservation per episode.
+
+The Docker manager's 4 GiB default can be too small for input generation. In an isolated test with 5,000 scenarios and 500 days, the A/B generator hit this limit and was killed before a model answer. It consumed no swap. If the provider declares no benchmark memory limit, a documented `evalscope.episode_memory_mib` map keyed by environment name can raise the local allocation. For instance, `episode_memory_mib: {ExampleEnv: 8192}` requests 8 GiB for each seed of a synthetic environment. Give the reason in `changes`. This value is illustrative. The capacity needed for the full A/B generator has not been measured. A new lock records the change. The scheduler uses the corresponding reservation and verifies Docker's limit.

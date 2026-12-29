@@ -113,10 +113,11 @@ def check(
 def complete(unit: Unit, bindings: list[dict], changes: list[dict]) -> bool:
     """Compare verified startup and successful network changes, in application order."""
     if "sandbox" in unit.native and "runner" in unit.network:
+        domain = "agent" if "agent/main" in unit.images else "verifier"
         return bool(
-            unit.network.get("verifier", {}).get("mode") == "offline"
+            unit.network.get(domain, {}).get("mode") == "offline"
             and not changes
-            and bindings == [{"domain": "verifier", "role": "verifier/main", "mode": "none"}]
+            and bindings == [{"domain": domain, "role": domain + "/main", "mode": "none"}]
         )
     if len(bindings) != len({(r["domain"], r["role"]) for r in bindings}):
         return False

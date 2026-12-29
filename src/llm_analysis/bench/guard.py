@@ -13,8 +13,8 @@ from urllib.parse import unquote, urlsplit
 
 import h11
 
-from ..files import IntegrityError, Invalid, canonical, loads, mkdir, now, write_json
-from . import network
+from ..files import IntegrityError, Invalid, canonical, file_digest, loads, mkdir, now, write_json
+from . import loca, network
 from .models import Manifest, Unit
 from .namespace import pipe
 from .ownership import OWNER, ROLE, SLICE, Container, cpu_limit, object_info, started
@@ -47,6 +47,7 @@ class Guard:
         self.network_bindings: list[dict] = []
         self.roles: set[tuple[str, str]] = set()
         self.create_lock = asyncio.Lock()
+        self.episode_oom = asyncio.Event()
         self.changes: list[dict] = []
         self.checked: dict[str, dict] = {}
         self.socket = Server(root / "docker.sock", self.handle)
@@ -149,8 +150,29 @@ class Guard:
                 or (request.get("NetworkingConfig") or {}).get("EndpointsConfig")
             ):
                 raise Invalid("Expected one isolated grading sandbox")
-            self.roles.add(("verifier", role))
-            self.network_bindings.append({"domain": "verifier", "role": role, "mode": "none"})
+            domain = role.split("/")[0]
+            if role == "agent/main":
+                if (
+                    request.get("Cmd") != loca.COMMAND
+                    or request.get("WorkingDir") != "/workspace"
+                    or request.get("Entrypoint")
+                ):
+                    raise Invalid("Unrecognized offline agent")
+                directory = self.root / "relay"
+                if (
+                    directory.is_symlink()
+                    or not (directory / "model.sock").is_socket()
+                    or (directory / "model.sock").is_symlink()
+                    or (directory / "namespace.py").is_symlink()
+                    or file_digest(directory / "namespace.py")
+                    != self.unit.native["protocol"]["bridge"]
+                    or {f.name for f in directory.iterdir()} != {"namespace.py", "model.sock"}
+                    or ":" in str(directory)
+                ):
+                    raise Invalid("Missing scoped model relay")
+                cfg["Binds"] = [f"{directory}:{loca.MOUNT}:ro"]
+            self.roles.add((domain, role))
+            self.network_bindings.append({"domain": domain, "role": role, "mode": "none"})
         elif role != "infrastructure/probe":
             project = labels[network.PROJECT]
             domain = self.projects[project]
@@ -213,7 +235,10 @@ class Guard:
                     and not action
                     and (
                         role == "infrastructure/probe"
-                        or (role == "verifier/main" and self.manifest.recipe.evalscope)
+                        or (
+                            role in {"verifier/main", "agent/main"}
+                            and self.manifest.recipe.evalscope
+                        )
                     )
                 )
             ):
@@ -239,6 +264,12 @@ class Guard:
         mkdir(path.parent)
         with path.open("ab") as log:
             log.write(canonical(current) + b"\n")
+        if (
+            self.manifest.recipe.evalscope
+            and item.role == "agent/main"
+            and current["events"].get("oom_kill")
+        ):
+            self.episode_oom.set()
 
     def observe(self) -> None:
         for item in list(self.containers.values()):
@@ -289,7 +320,18 @@ class Guard:
                     item["scripts"] = re.findall(
                         r"/tmp/([a-zA-Z0-9._-]+[.]py)\b", " ".join(command)
                     )
-            if method == "DELETE" and role == "verifier/main" and self.manifest.recipe.evalscope:
+            if (
+                self.manifest.recipe.evalscope
+                and role == "agent/main"
+                and method == "POST"
+                and path.endswith("/exec")
+            ):
+                item["command"] = loads(content)["Cmd"]
+            if (
+                method == "DELETE"
+                and role in {"agent/main", "verifier/main"}
+                and self.manifest.recipe.evalscope
+            ):
                 # ms-enclave can request removal during pool teardown. Keep the stopped
                 # container until its terminal state and the native output are verified.
                 ident = path.split("/")[2]
@@ -381,7 +423,16 @@ class Guard:
                 )
                 self.sample(container)
                 self.containers[container.id] = container
-            waiting_for_exec = path.endswith("/exec") and status == 201
+            inspecting = (
+                self.manifest.recipe.evalscope is not None
+                and self.manifest.recipe.evalscope.dataset == loca.NAME
+                and status == 200
+                and path.startswith("/exec/")
+                and path.endswith("/json")
+                and request.method == b"GET"
+                and path.split("/")[2] in self.executions
+            )
+            waiting_for_exec = (path.endswith("/exec") and status == 201) or inspecting
             if not waiting_for_exec:
                 self.record(item)
             peer.sent = True
@@ -389,7 +440,7 @@ class Guard:
             if status == 101:
                 await peer.writer.drain()
                 await asyncio.gather(pipe(peer.reader, writer), pipe(reader, peer.writer))
-            elif path.endswith("/exec") and status == 201:
+            elif waiting_for_exec:
                 payload = await reader.read()
                 result = h11.Connection(h11.CLIENT)
                 result.send(h11.Request(method="POST", target="/", headers=[("host", "docker")]))
@@ -404,17 +455,30 @@ class Guard:
                         break
                     elif event is h11.NEED_DATA:
                         raise Invalid("Incomplete exec identity")
-                exec_id = loads(bytes(data))["Id"]
-                item["exec_id"] = exec_id
-                self.record(item)
-                self.executions.add(exec_id)
-                if "transition" in item:
-                    prefix = request.target.decode("ascii").split("/containers/", 1)[0]
-                    self.checked[exec_id] = {
-                        **item["transition"],
-                        "id": exec_id,
-                        "path": prefix + "/exec/" + exec_id + "/json",
+                reply = loads(bytes(data))
+                if inspecting:
+                    key = path.split("/")[2]
+                    if reply.get("ID") != key or reply.get("ContainerID") not in self.samples:
+                        raise Invalid("Ambiguous native exec result")
+                    item["execution"] = {
+                        "id": key,
+                        "container": reply["ContainerID"],
+                        "running": reply["Running"],
+                        "exit": reply["ExitCode"],
                     }
+                    self.record(item)
+                else:
+                    exec_id = reply["Id"]
+                    item["exec_id"] = exec_id
+                    self.record(item)
+                    self.executions.add(exec_id)
+                    if "transition" in item:
+                        prefix = request.target.decode("ascii").split("/containers/", 1)[0]
+                        self.checked[exec_id] = {
+                            **item["transition"],
+                            "id": exec_id,
+                            "path": prefix + "/exec/" + exec_id + "/json",
+                        }
                 peer.writer.write(payload)
                 await peer.writer.drain()
             else:

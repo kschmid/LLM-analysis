@@ -2,7 +2,7 @@
 
 LLM Analysis is designed to compare language model deployments across machines, engine versions, quantizations and hosted APIs. A saved measurement should let you reassess a result even after the original endpoint goes offline.
 
-**Version 0.4.1** includes the shared scheduler, filesystem archives and [base measurements](docs/measurements.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. [Run prepared benchmarks](docs/execution.md) with an external Harbor or EvalScope installation on a compatible Linux worker. The scheduler checks native grades against the requests and records per-item results, including [vision and SciCode-Verified grades](docs/execution.md#evalscope-grading).
+**Version 0.4.2** includes the shared scheduler, filesystem archives and [base measurements](docs/measurements.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. [Run prepared benchmarks](docs/execution.md) with an external Harbor or EvalScope installation on a compatible Linux worker. The scheduler checks native grades against the requests and records per-item results, including [vision and SciCode-Verified grades](docs/execution.md#evalscope-grading) and [LOCA episodes](docs/execution.md#loca-episodes).
 
 ## Run the offline example
 

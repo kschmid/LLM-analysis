@@ -6,7 +6,7 @@ from typing import Any
 from ..config import Requirements, WorkerRequirements
 from ..files import Invalid, digest, write_json
 from ..protocols import Task
-from . import enclave
+from . import enclave, loca
 from .host import native_arch, probe
 from .images import Images
 from .models import Recipe, Unit, check_model_options
@@ -51,21 +51,14 @@ def options(recipe: Recipe, subsets: list[str] | None = None) -> dict[str, Any]:
         opts["generation_config"] = settings
     if definition.request_timeout_seconds:
         opts["timeout"] = definition.request_timeout_seconds
-    if spec.dataset == "loca_bench_256k":
-        if definition.tool_budget != 500:
-            raise Invalid("Declare the 500-use LOCA tool budget")
-        extra = args.setdefault("extra_params", {}).copy()
-        if extra.get("max_tool_uses", 500) != 500:
-            raise Invalid("LOCA tool budget cannot be overridden")
-        extra["max_tool_uses"] = 500
-        duration = definition.task_timeout_seconds or 3600
-        if extra.get("harness_timeout", duration) != duration:
-            raise Invalid("Conflicting LOCA timeouts")
-        extra["harness_timeout"] = duration
-        args["extra_params"] = extra
-        opts["timeout"] = definition.request_timeout_seconds or 60
-        if (duration, opts["timeout"]) != (3600, 60) and not recipe.changes:
-            raise Invalid("Document the separate LOCA timing variant")
+    if spec.dataset == loca.NAME:
+        policy = loca.protocol(recipe)
+        args["extra_params"] = {
+            **args.get("extra_params", {}),
+            "max_tool_uses": policy["tools"],
+            "harness_timeout": policy["episode_seconds"],
+        }
+        opts["timeout"] = policy["request_seconds"]
     elif definition.tool_budget or definition.task_timeout_seconds:
         raise Invalid("Unsupported external budget for this EvalScope adapter")
     return opts
@@ -94,7 +87,14 @@ def inventory(
             or settings.get("ignore_errors")
         ):
             raise Invalid("Unexpected EvalScope execution defaults")
-        check_model_options(settings.get("generation_config", {}), defaults=True)
+        sampling = dict(settings.get("generation_config", {}))
+        if (
+            spec.dataset == loca.NAME
+            and requested.get("generation_config", {}).get("max_tokens") == 0
+            and sampling.pop("max_tokens", None) != 0
+        ):
+            raise Invalid("LOCA ignored the zero history reserve")
+        check_model_options(sampling, defaults=True)
         check_model_options(settings.get("model_args", {}))
         actual = settings.get("generation_config", {})
         if (
@@ -131,7 +131,14 @@ def inventory(
         raise Invalid("EvalScope did not resolve the requested selection")
     units = {}
     groups: dict[str, dict] = {}
-    if spec.dataset == "scicode_verified":
+    sandbox = None
+    if spec.dataset == loca.NAME:
+        if not manager:
+            raise Invalid("LOCA requires an initialized Docker sandbox")
+        sandbox = loca.resolve(recipe, whole, manager)
+        alias = sandbox[1]["agent/main"]
+        groups = loca.selections(whole, recipe, venv, stage, alias, check)
+    elif spec.dataset == "scicode_verified":
         ids = whole.get("problems") or []
         wanted = spec.dataset_args.get("extra_params", {}).get("problem_ids")
         if (
@@ -175,7 +182,6 @@ def inventory(
             groups[name] = data
     else:
         groups["all"] = whole
-    sandbox = None
     for name, data in groups.items():
         requirements = Requirements(
             worker=WorkerRequirements(os="linux", arch=native_arch(recipe.platform))
@@ -188,6 +194,8 @@ def inventory(
             if sandbox is None:
                 sandbox = enclave.resolve(recipe, data, venv, manager)
             requirements, images, policy = sandbox
+            if spec.dataset == loca.NAME:
+                requirements = loca.resources(requirements, data)
             network.update(policy)
         task = Task(
             id=name,

@@ -20,6 +20,7 @@ INPUTS = {
     "prepared-worker": "inventory",
     "evalscope-recipe": "recipe",
     "scicode-recipe": "recipe",
+    "loca-recipe": "recipe",
     "measurebench-recipe": "recipe",
     "workers": "inventory",
     "hosted": "endpoint",

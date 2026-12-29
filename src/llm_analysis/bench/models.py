@@ -167,11 +167,28 @@ class EvalScope(Schema):
     subsets: list[Text] | None = Field(default=None, min_length=1)
     dataset_args: dict[str, Any] = Field(default_factory=dict)
     split_subsets: bool = False
+    episode_memory_mib: dict[Name, Positive] = Field(
+        default_factory=dict, exclude_if=lambda m: not m
+    )
     _safe = field_validator("dataset_args")(check_options)
 
     @model_validator(mode="after")
     def selection(self) -> Self:
         check_model_options(self.dataset_args)
+        if self.episode_memory_mib and self.dataset != "loca_bench_256k":
+            raise ValueError("per-environment memory is only available for LOCA")
+        if self.dataset == "loca_bench_256k":
+            if self.split_subsets:
+                raise ValueError("LOCA already selects one environment and seed per episode")
+            if set(self.dataset_args) - {"extra_params"}:
+                raise ValueError("the official LOCA adapter supplies the prompts")
+            extra = self.dataset_args.get("extra_params", {})
+            if (
+                not isinstance(extra, dict)
+                or set(extra) - {"max_tool_uses", "max_context_size", "harness_timeout"}
+                or any(type(v) is not int or v < 1 for v in extra.values())
+            ):
+                raise ValueError("invalid LOCA registry settings")
         if self.dataset == "scicode_verified":
             if set(self.dataset_args) - {"extra_params"}:
                 raise ValueError("SciCode official mode controls prompt and example selection")
@@ -248,7 +265,10 @@ class Recipe(Versioned):
             raise ValueError("the EvalScope process requires an offline runner")
         if (
             (self.harbor and self.harbor.agent_options)
-            or (self.evalscope and self.evalscope.dataset_args)
+            or (
+                self.evalscope
+                and (self.evalscope.dataset_args or self.evalscope.episode_memory_mib)
+            )
         ) and not self.changes:
             raise ValueError("document native overrides in changes")
         if self.environment.verifier_mirror or "dependency_mirror" in roles.values():
@@ -258,7 +278,8 @@ class Recipe(Versioned):
     @property
     def uses_docker(self) -> bool:
         return self.harbor is not None or (
-            self.evalscope is not None and self.evalscope.dataset == "scicode_verified"
+            self.evalscope is not None
+            and self.evalscope.dataset in {"scicode_verified", "loca_bench_256k"}
         )
 
     def identity(self) -> dict[str, Any]:

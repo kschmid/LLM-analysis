@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "llm-analysis"
-version = "0.4.1"
+version = "0.4.2"
 description = "Local-first scheduling and evidence storage for LLM measurements"
 readme = "README.md"
 requires-python = ">=3.11"

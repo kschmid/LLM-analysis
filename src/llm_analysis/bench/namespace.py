@@ -27,7 +27,8 @@ async def proxy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
 
 
 async def supervise() -> int:
-    subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+    if len(sys.argv) > 2:
+        subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
     # sysfs can still describe the host. The kernel view below is per network namespace.
     import socket
 
@@ -36,6 +37,9 @@ async def supervise() -> int:
     listener = await asyncio.start_server(proxy, "127.0.0.1", 18080)
     async with listener:
         command = sys.argv[2:]
+        if not command:
+            await listener.serve_forever()
+            return 0
         process = await asyncio.create_subprocess_exec(*command, stdin=subprocess.DEVNULL)
         return await process.wait()
 

@@ -13,6 +13,7 @@ from ..execution import Work
 from ..files import Invalid, canonical, loads, now, write_json
 from ..generation import Consumption, RequestWindow
 from ..transport import Connection, Reply, authorization
+from . import loca
 from .evalscope import MODEL
 from .models import LIMIT_FIELDS, Manifest, check_model_options
 from .streams import Peer, Server
@@ -26,7 +27,17 @@ def compatible(profile: EndpointProfile, gen: Generation, manifest: Manifest) ->
     if not requires_model(manifest):
         return
     if manifest.recipe.evalscope and manifest.recipe.evalscope.dataset == "loca_bench_256k":
-        raise Invalid("The LOCA batch budget requires its dedicated adapter")
+        if gen.published_token_limits:
+            raise Invalid("No generation cap applies to this LOCA revision")
+        if not any(
+            point.parallelism == 1 and point.context >= loca.CONTEXT for point in profile.points()
+        ):
+            raise Invalid("LOCA 256K requires a declared 262144-token single stream")
+        if any(
+            u.native.get("protocol") != loca.protocol(manifest.recipe)
+            for u in manifest.units.values()
+        ):
+            raise Invalid("Unqualified LOCA policy")
     if (
         manifest.recipe.evalscope
         and manifest.recipe.evalscope.dataset in {"mmmu_pro", "measure_bench"}
@@ -99,11 +110,20 @@ def routed(work: Work, payload: dict) -> dict:
 
 class Relay:
     def __init__(
-        self, work: Work, root: Path, *, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        work: Work,
+        root: Path,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        episode: dict | None = None,
     ):
         self.work = work
         self.options = work.profile.interface or Interface()
-        self.timeout = work.protocol.definition.request_timeout_seconds
+        self.episode = loca.ToolBudget(episode) if episode is not None else None
+        self.timeout = (
+            loca.SECONDS if self.episode else work.protocol.definition.request_timeout_seconds
+        )
+        self.abort = asyncio.Event()
         self.client = Connection(work.profile, self.timeout, transport=transport)
         self.socket = Server(root / "model.sock", self.handle)
         self.consumed = Consumption()
@@ -159,6 +179,8 @@ class Relay:
                     record,
                     replace=False,
                 )
+                if self.episode and (self.faults or self.limit):
+                    self.abort.set()
                 self.records.append(
                     {
                         k: v
@@ -176,6 +198,19 @@ class Relay:
         record["effective_effort"] = body.get("reasoning_effort")
         record["omission_policy"] = work.profile.omitted_output
         record["timeout_seconds"] = self.timeout
+        if self.episode:
+            if self.episode.overflow:
+                # The wrapper could have completed a claim in the allowed prefix.
+                # A new request proves it did not. Never expose a shortened batch to the model.
+                self.faults.append("tool_budget_exhausted")
+                await peer.json(409, {"error": {"message": "LOCA tool budget exhausted"}})
+                return
+            try:
+                self.episode.request(payload)
+            except Invalid:
+                self.faults.append("incomplete_tool_environment")
+                await peer.json(409, {"error": {"message": "Unverified LOCA tool environment"}})
+                return
         if self.faults:
             await peer.json(409, {"error": {"message": "Trial request history is incomplete"}})
             return
@@ -255,7 +290,15 @@ class Relay:
         else:
             if len(reply.raw) != 1:
                 raise Invalid("Unexpected response type")
-            await peer.json(200, reply.raw[0])
+            packet = reply.raw[0]
+            if self.episode:
+                forwarded = self.episode.deliver(packet, record)
+                if forwarded is None:
+                    self.faults.append("tool_budget_exhausted")
+                    await peer.json(409, {"error": {"message": "LOCA tool budget exhausted"}})
+                    return
+                packet = forwarded
+            await peer.json(200, packet)
 
     def account(self, reply: Reply, window: RequestWindow | None, record: dict) -> None:
         if reply.prompt_tokens is None or reply.generated_tokens is None:
@@ -277,7 +320,7 @@ class Relay:
             record["limit_sources"] = window.binding
             if reply.generated_tokens < window.allowance:
                 self.faults.append("unexplained_output_limit")
-        if reply.finish in ("content_filter", "error"):
+        if reply.finish == "content_filter" or (reply.finish == "error" and not self.episode):
             self.faults.append(
                 "content_filter" if reply.finish == "content_filter" else "response_incomplete"
             )

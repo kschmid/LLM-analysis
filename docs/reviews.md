@@ -44,3 +44,13 @@ All 583 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 
 The seven-job Harbor and EvalScope regression run revealed that the kernel capability probe requires automatic removal. Only that short-lived diagnostic now receives the exception. The restricted task passed its isolated rerun with 162 verified files. Graded containers retain their normal evidence and cleanup checks.
 
 All 230 focused native checks passed on emulated ARM64 Linux. Ruff, mypy, source distribution, installed wheel, scheduler, loopback measurement, reuse, profile export and guide checks passed.
+
+## LOCA tool environments 0.4.2
+
+Three independent passes checked the [LOCA adapter](execution.md) and [regressions](../tests/test_loca.py). Fixes cover missing tool servers, excess batched calls, native retries, command identity, incomplete evidence, provider errors, budget exhaustion and the distinction between an episode deadline and an interrupted request. The final review reran 141 focused tests and separately checked the last permitted call.
+
+All 725 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. The installed wheel passed the scheduler and base measurement checks. The isolated Linux VM used unmodified EvalScope, ms-enclave and LOCA code. Initialization resolved 75 selections. After preparing dependencies for offline use, 14 of 15 environments exposed the required tools in isolated checks. A Canvas episode counted one tool call across three model requests including one discarded blank response. Its archive verified 56 files. A separate reduced A/B fixture produced one valid zero and one ungraded episode timeout with 82 files verified.
+
+The full-size A/B environment exhausted the default 4 GiB without swap during setup. That attempt has no grade. The reduced fixture validates the runner and does not establish a safe memory requirement for the published workload. An environment-specific RAM change must be declared and recorded separately.
+
+All 141 LOCA tests passed on emulated ARM64 Linux. Ruff, mypy, source distribution, installation, archive reuse, profile export and guide checks passed.
