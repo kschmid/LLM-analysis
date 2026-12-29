@@ -332,12 +332,28 @@ def observe_grades(
             reason = reason or entry.missing
         elif status == "counted_failure":
             reason = reason or category
+        # Missing EvalScope items have no verified link to the other calls
+        # of an interrupted batch. Harbor calls cover a single task episode.
         environment = {}
-        if framework and attempt:
-            environment = {
-                "network": attempt.network,
-                "runtime_dependencies": attempt.runtime_dependencies,
-            }
+        attributed = not framework or (
+            (inventory.provider == "harbor" and len(expected) == 1)
+            or native.get("request") is not None
+        )
+        if attributed:
+            if framework and attempt:
+                environment = {
+                    "network": attempt.network,
+                    "runtime_dependencies": attempt.runtime_dependencies,
+                }
+            environment.update(
+                settings_for_item(
+                    calls,
+                    native.get("request"),
+                    aggregation,
+                    inventory,
+                    receipt.active.claim.context if receipt else None,
+                )
+            )
         observations.append(
             Grade(
                 id=key,
@@ -351,14 +367,7 @@ def observe_grades(
                 request=native.get("request"),
                 native=evidence_metrics(native, inventory),
                 attempt_id=attempt.id if attempt else None,
-                conditions=environment
-                | settings_for_item(
-                    calls,
-                    native.get("request"),
-                    aggregation,
-                    inventory,
-                    receipt.active.claim.context if receipt else None,
-                ),
+                conditions=environment,
             )
         )
     return observations
@@ -377,6 +386,7 @@ def select_grade(rows: list[Grade], complete: bool) -> Item:
             status="under_review",
             score=None,
             reason="conflicting_retry_grades",
+            conditions={},
             category="unknown",
             native={},
             request=None,

@@ -115,3 +115,15 @@ An isolated Linux guest read 26 older synthetic runs with 46 benchmark sections.
 A fresh EvalScope run against a synthetic loopback model matched one invented GPQA question in four older reference runs. It produced six pairwise reference checks and four candidate checks. Separate portable archives of ten invented questions produced 60 reference pairs and 40 candidate comparisons. One candidate passed and another failed. The archive with partial coverage reproduced the documented 27 of 38 and the 71.25% mean over four repetitions. macOS, x86-64 Linux and emulated ARM64 Linux produced identical report, comparison and evaluation checksums after fixing the summation of elapsed time across Python versions.
 
 All 1,085 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 86 focused tests. Ruff, mypy, source distribution, installed wheel, loopback measurement, reuse, profile export, schemas and guide checks passed.
+
+## Historical evidence and cross-run queries 0.6.2
+
+An independent reviewer tested the [three historical imports](../tests/test_legacy.py) and [offline selections](../tests/test_query.py), including renamed source archives in both orders. The recheck cleared all findings. It covered the 75 direct tests, 116 related reporting and comparison tests, 79 base cases against request records, five interrupted or retried synthetic batches, eight timing combinations and 414 filter cases.
+
+- The reader indexes supplied archive directories by verified manifest ID. Reuse across renamed copies resolves in either order. The original observation counts once.
+- Groups disclose mixed historical trials, control versions, timing, input sizes, budgets and server fingerprints. The base records show actual sampling parameters and distinguish fixed workloads from forced continuations. Unanswered questions in an interrupted native batch have no inherited sampling controls. Conflicting retries have no selected attempt.
+- Historical run IDs can embed a routing label. The import now correlates step and request files by digest. It keeps missing metadata separate from zero and every imported row outside grading and reuse.
+
+The same portable inputs yielded an identical selection checksum on macOS, x86-64 Debian and ARM64 Debian under emulation, with 267 rows, four groups, 264 distinct usable observations and six complete scored sections. An isolated x86-64 guest also read 27 older synthetic runs with 57 items across 12 benchmark names. The installed wheel passed its loopback and offline checks. The upgraded scheduler resumed a paused 0.6.1 plan and verified both grades.
+
+All 1,160 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 79 focused tests. Ruff, mypy, source distribution, installed wheel, all 34 schemas and documentation checks passed.

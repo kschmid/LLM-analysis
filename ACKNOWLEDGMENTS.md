@@ -14,6 +14,8 @@ The first-party predecessor is the private `LLM-Benchmarking` repository, revisi
 | `token_policy.py` · `published` and `tasks.py` · `check_controls`, `generation` | `config.py`, `planning.py` and `generation.py` require sourced protocol limits and account for formatted input and cumulative budgets using the declared profile. |
 | `verdict.py` · `verifier_reward` and `tasks.py` · `collect`, `rows_of`, `harbor_rows` | The grade validity and item/attempt distinctions inform `protocols.py` and `storage.py`. The [native importer](src/llm_analysis/bench/verdict.py) adapts the predecessor’s independent verifier reward check and distinguishes an absent grade from a valid zero. |
 
+The [historical importer](src/llm_analysis/analysis/legacy.py) implements the CSV contracts of `benchy/bench.py` (`STEP_COLS`, `REQUEST_COLS`, `Bench.record` and `Bench.send`) and `benchy/phase2/tasks.py` (`COLS`, `run_selected`, `collect`, `rows_of` and `harbor_rows`) at the same first-party revision. The column names and interpretation come from those producers. The reader, filters and tests are new. All test rows are synthetic.
+
 The [benchmark activity defaults](src/llm_analysis/benchmark_defaults.json) include the registered IDs `loca`, `swer`, `tb21` and `tb41` from the predecessor's `tasks.py` registry at the revision above. The activity classifications are local scheduling settings. They do not represent upstream concurrency mandates.
 
 ## Imported dependencies

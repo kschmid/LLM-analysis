@@ -91,6 +91,7 @@ def test_verify_each_earlier_item_and_count_once(request, final):
             assert sec.totals.denominator == sec.totals.incorrect == 2
             assert items["red/0"].status == "under_review"
             assert items["red/0"].score is None
+            assert items["red/0"].conditions == {}
             assert [g.score for g in items["red/0"].other_grades] == [0, 1]
 
 

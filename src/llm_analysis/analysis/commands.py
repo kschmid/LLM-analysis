@@ -13,7 +13,9 @@ from ..protocols import Policy
 from ..storage import storage_at
 from .compare import compare
 from .evaluate import EXIT, evaluate
+from .legacy import FORMATS, read_legacy, verify_legacy
 from .model import Comparison
+from .query import query
 from .records import Reader
 from .report import display, report, settings
 
@@ -34,9 +36,26 @@ def arguments(commands: Any) -> None:
     )
     summary.add_argument("archive", type=Path)
     summary.add_argument("--sources", type=Path, action="append", metavar="ARCHIVE_PARENT")
-    for sub in (pair, summary):
+    legacy = commands.add_parser(
+        "import-legacy", help="read predecessor CSV results as historical evidence"
+    )
+    legacy.add_argument("csv", type=Path)
+    legacy.add_argument("--format", choices=sorted(FORMATS), required=True)
+    check = commands.add_parser(
+        "verify-legacy", help="verify a saved import against its original CSV"
+    )
+    check.add_argument("record", type=Path)
+    check.add_argument("csv", type=Path)
+    show = commands.add_parser("query", help="select and group archived observations offline")
+    show.add_argument("archives", type=Path, nargs="*", metavar="ARCHIVE_OR_IMPORT")
+    show.add_argument("--store", type=Path, action="append", metavar="ARCHIVE_PARENT")
+    show.add_argument("--sources", type=Path, action="append", metavar="DEPENDENCY_PARENT")
+    show.add_argument("--where", action="append", metavar="FIELD=VALUE")
+    show.add_argument("--missing", action="append", metavar="FIELD")
+    show.add_argument("--group-by", action="append", metavar="FIELD")
+    for sub in (pair, summary, show):
         sub.add_argument("--settings", type=Path, help="benchmark reporting and optional prices")
-    for sub in (pair, decision, summary):
+    for sub in (pair, decision, summary, legacy, show):
         sub.add_argument("--output", type=Path, help="new JSON file, never overwritten")
         sub.add_argument(
             "--json", action="store_true", help="include the full JSON record on stdout"
@@ -46,6 +65,62 @@ def arguments(commands: Any) -> None:
 def save(path: Path, root: Path, record: dict[str, Any]) -> None:
     target = output_path(path, root, storage_at(root) or Storage())
     write_json(target, record, replace=False)
+
+
+def run_import(args: argparse.Namespace) -> dict[str, Any]:
+    check = args.action == "verify-legacy"
+    saved = verify_legacy(args.record, args.csv) if check else read_legacy(args.csv, args.format)
+    data = saved.model_dump()
+    if not check:
+        if args.output:
+            save(args.output, args.root, data)
+        if args.json or not args.output:
+            return data
+    summary = {
+        k: data[k]
+        for k in (
+            "schema_version",
+            "format",
+            "legacy_id",
+            "source_sha256",
+            "eligibility",
+            "omitted_columns",
+            "unrecognized_columns",
+        )
+    }
+    summary.update(rows=len(saved.rows), redacted_cells=sum(len(r.redacted) for r in saved.rows))
+    return summary | ({"verified": True} if check else {"output": str(args.output)})
+
+
+def run_query(args: argparse.Namespace) -> dict[str, Any]:
+    result = query(
+        args.root,
+        args.archives,
+        stores=args.store,
+        sources=args.sources,
+        group_by=args.group_by,
+        where=args.where,
+        missing=args.missing,
+        cfg=settings(args.settings),
+    )
+    data = result.model_dump()
+    if args.output:
+        save(args.output, args.root, data)
+        if not args.json:
+            return {
+                "schema_version": 1,
+                "query_id": result.query_id,
+                "inputs": len(result.inputs),
+                "output": str(args.output),
+                "rows": len(result.rows),
+                "groups": len(result.groups),
+                "distinct_observations": result.overall.distinct_observations
+                if result.overall
+                else 0,
+                "mixed": sorted(result.overall.mixed) if result.overall else [],
+                "complete_sections": len(result.complete_sections),
+            }
+    return data
 
 
 def run_report(args: argparse.Namespace) -> dict[str, Any]:

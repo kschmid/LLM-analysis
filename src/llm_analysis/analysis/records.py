@@ -155,6 +155,13 @@ class Reader:
             self.stores.append(root / (storage_at(root) or Storage()).archive)
         self.files: dict[Path, ArchiveRecord] = {}
         self.identities: dict[str, str] = {}
+        self.verified: dict[str, ArchiveRecord] = {}
+
+    def include(self, locations: list[Path]) -> None:
+        """Index all explicit directories before resolving links, regardless of folder names."""
+        for location in locations:
+            if location.is_dir():
+                self.open(location)
 
     def open(self, path: Path) -> ArchiveRecord:
         if path.is_symlink():
@@ -165,13 +172,14 @@ class Reader:
             if self.identities.setdefault(archive.id, archive.checksum) != archive.checksum:
                 raise IntegrityError("Different archives claim the same measurement ID")
             self.files[path] = archive
+            self.verified.setdefault(archive.id, archive)
         return self.files[path]
 
     def by_id(self, identity: str, near: Path | None = None) -> ArchiveRecord | None:
         if not re.fullmatch(r"plan-[a-zA-Z0-9._-]{1,120}", identity):
             raise Invalid("Expected an archive directory or a plan ID")
         stores = ([near] if near else []) + self.stores
-        found = None
+        found = self.verified.get(identity)
         for parent in dict.fromkeys(stores):
             path = parent / identity
             if path.exists() or path.is_symlink():

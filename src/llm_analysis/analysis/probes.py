@@ -29,6 +29,7 @@ class Probe:
     frozen: bool
     protocol: str
     fingerprints: tuple[str, ...]
+    controls: tuple[Json, ...]
     decode_sources: tuple[str | None, ...]
     unstable: bool
     capacity: Finding | None = None
@@ -223,6 +224,29 @@ def read_probe(row: Json, case_path: Path, item: Selection, index: Json, system:
         frozen=deterministic,
         protocol=index.get("protocol_version", "unknown"),
         fingerprints=fingerprints,
+        controls=tuple(
+            {
+                **{
+                    k: body[k]
+                    for k in (
+                        "seed",
+                        "temperature",
+                        "top_p",
+                        "reasoning_effort",
+                        "max_tokens",
+                        "max_completion_tokens",
+                        "top_k",
+                    )
+                    if k in body
+                },
+                **(
+                    {"continuation_lengths": [len(s["continuation"]) for s in body["streams"]]}
+                    if "streams" in body
+                    else {}
+                ),
+            }
+            for body in requests
+        ),
         decode_sources=sources,
         unstable=(
             "non_monotonic" in index["uncertainties"]

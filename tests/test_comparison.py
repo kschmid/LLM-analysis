@@ -330,7 +330,9 @@ def test_verified_reuse_cannot_supply_a_new_repetition(tmp_path):
     )
     isolated = tmp_path / "copied"
     shutil.copytree(again, isolated)
-    missing = join(folder, isolated)
+    assert join(folder, isolated) == pair
+    separate = run_base(tmp_path / "independent", categories=["functional"])[0]
+    missing = join(separate, isolated)
     assert any(e.reason == "missing_reuse_source" for e in missing.exclusions)
     assert evaluate(missing, fixed()).status == "inconclusive"
     resolved = compare(Reader(sources=[folder.parent]), folder, isolated)

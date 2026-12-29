@@ -120,6 +120,14 @@ def compare(
     vary: list[str] | None = None,
     benchmark_settings: BenchmarkAnalysis | None = None,
 ) -> Comparison:
+    reader.include(
+        [
+            baseline,
+            candidate,
+            *(calibration or []),
+            *([performance_reference] if performance_reference else []),
+        ]
+    )
     original = reader.measurement(baseline)
     updated = reader.measurement(candidate)
     speed = reader.measurement(performance_reference) if performance_reference else original

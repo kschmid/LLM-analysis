@@ -28,7 +28,7 @@ llm-analysis evaluate analysis/pair.json \
   --output analysis/decision.json
 ```
 
-Each input is a portable archive directory or a plan ID. Resolve IDs in the archive under the global `--root` or pass an archive parent using `--sources`. Repeat `--sources` for additional stores. A reused run may also need its original archive. The reader verifies each available archive, receipt, source observation and frozen job. An absent dependency leaves a visible gap. A damaged archive stops the comparison. Two copies of the same observation cannot establish independent agreement.
+Each input is a portable archive directory or a plan ID. Resolve IDs in the archive under the global `--root` or pass an archive parent using `--sources`. Repeat `--sources` for additional stores. A reused run may also need its original archive. Explicit directories are indexed by verified manifest ID, so a renamed copy supplied as another input can resolve the dependency. The reader verifies each available archive, receipt, source observation and frozen job. An absent dependency leaves a visible gap. A damaged archive stops the comparison. Two copies of the same observation cannot establish independent agreement.
 
 `compare` prints the full JSON by default. With `--output` it prints the IDs and coverage, unless you also request `--json`. `evaluate` always prints the full JSON decision. It needs only the comparison file and policy. You can apply another policy to the same file. Each decision carries the resolved policy, IDs, checksum, individual verdicts and exclusions. `validate comparison` and `validate evaluation` verify the respective saved records. Checksums detect incidental changes. The author of the evidence is trusted.
 
