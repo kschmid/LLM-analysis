@@ -22,6 +22,7 @@ from .files import (
     atomic_file,
     canonical,
     digest,
+    local,
     lock,
     mkdir,
     read_json,
@@ -29,7 +30,7 @@ from .files import (
     sync_tree,
     write_json,
 )
-from .planning import Job, Resolved
+from .planning import Job, Resolved, new_id
 from .protocols import SHA
 from .state import (
     FINISHED,
@@ -389,6 +390,83 @@ def _safe_run(root: Path, run: str) -> Path:
     if not run.startswith("plan-") or "/" in run or "\\" in run:
         raise Invalid("Expected run ID")
     return root / run
+
+
+def worker_storage(root: Path, layout: Storage) -> None:
+    """An incomplete pre-upgrade scheduler snapshot must not become a worker."""
+    base = root.resolve()
+    local(base, ".llm-worker", "registration.json")
+    for marker in ("current.json", "initialized", "plans", "coordinator.json"):
+        if local(base, layout.scheduler_state, marker).exists():
+            raise Conflict("Use a dedicated worker storage root")
+
+
+class Authority(Versioned):
+    role: Literal["scheduler", "worker"]
+    instance: Name
+
+
+def volumes(
+    root: Path,
+    layout: Storage,
+    role: Literal["scheduler", "worker"] | None = None,
+    *,
+    publish: bool = False,
+) -> None:
+    """A missing or swapped mount must never look like an empty installation.
+
+    Publish the state identity first and the root record last. A first startup
+    interrupted between these writes can retry with the committed state identity.
+    """
+    base = root.resolve()
+    marker = local(base, ".llm-analysis-volumes.json")
+    state = local(base, layout.scheduler_state)
+    state_id = local(state, ".llm-analysis-volume.json")
+    reference = checked(marker, Authority) if marker.exists() else None
+    prior = checked(state_id, Authority) if state_id.exists() else None
+    identity = reference or prior
+    if not identity and not publish:
+        if any(
+            local(base, name, ".llm-analysis-volume.json").exists()
+            for name in (layout.archive, ".llm-worker")
+        ):
+            raise IntegrityError("Missing state for a previously registered storage volume")
+        return
+    if identity and role and identity.role != role:
+        raise Conflict("Storage volume belongs to a different scheduler or worker role")
+    if not identity:
+        assert role
+        instance = (
+            read_json(local(base, ".llm-worker", "registration.json")).get("instance")
+            if role == "worker"
+            else new_id("volume")
+        )
+        if not isinstance(instance, str):
+            raise IntegrityError("Missing registration identity")
+        identity = Authority(role=role, instance=instance)
+    if reference and reference != prior:
+        raise IntegrityError("Restore the original scheduler state volume")
+    if identity.role == "scheduler":
+        peer = local(base, layout.archive)
+        if not local(state, "current.json").is_file():
+            raise IntegrityError("Missing scheduler snapshot on bound storage")
+    else:
+        peer = local(base, ".llm-worker")
+        if (
+            not local(peer, "registration.json").is_file()
+            or read_json(peer / "registration.json").get("instance") != identity.instance
+        ):
+            raise IntegrityError("Missing worker registration on bound storage")
+    peer_id = local(peer, ".llm-analysis-volume.json")
+    counterpart = checked(peer_id, Authority) if peer_id.exists() else None
+    if counterpart != identity and (reference or counterpart or role is None):
+        raise IntegrityError("Restore the original archive or worker volume")
+    if publish:
+        for record in (state_id, peer_id, marker):
+            if not record.exists():
+                write_json(record, identity.model_dump(), replace=False)
+            elif checked(record, Authority) != identity:
+                raise Conflict("Conflicting storage volume identity")
 
 
 def storage_at(root: Path) -> Storage | None:

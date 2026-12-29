@@ -34,10 +34,10 @@ from ..monitoring import Activity
 from ..planning import new_id, resolve
 from ..protocols import Result
 from ..provenance import runtime
-from ..resources import Sample, expired, incompatible, verified_claim, worker_blocker
+from ..resources import Binding, Sample, expired, incompatible, verified_claim, worker_blocker
 from ..service import address
 from ..state import ExecutionTime, StateStore, checked
-from ..storage import bind_storage
+from ..storage import bind_storage, volumes, worker_storage
 from .checks import describe, difference, verify_host
 from .protocol import MAX_LINE, Dispatch, Marker, Progress, Request, State, Ticket, ticket
 from .transfer import Bundle, publish
@@ -138,15 +138,18 @@ class Agent:
         return self.data / "registration.json"
 
     def authorize(self, key: Ticket) -> None:
-        if key.binding.instance != self.registration.instance:
+        self.bind(key.binding)
+
+    def bind(self, binding: Binding) -> None:
+        if binding.instance != self.registration.instance:
             raise Conflict("Different worker instance")
         if self.registration.owner is None:
-            reg = self.registration.model_copy(update={"owner": key.binding.owner})
+            reg = self.registration.model_copy(update={"owner": binding.owner})
             write_json(self.identity, reg.model_dump())
             self.registration = reg
             if hasattr(self, "usage") and self.usage.agent:
                 self.usage.agent.owner = reg.owner
-        if key.binding.owner != self.registration.owner:
+        if binding.owner != self.registration.owner:
             raise Conflict("Worker belongs to another coordinator")
 
     @property
@@ -176,8 +179,8 @@ class Agent:
                 self.usage.stale = True
 
     def restore(self) -> None:
-        if self.store.current.exists() or self.data.is_symlink():
-            raise Conflict("Use a dedicated worker storage root")
+        volumes(self.root, self.workspace.storage, "worker")
+        worker_storage(self.root, self.workspace.storage)
         if not self.data.exists():
             mkdir(self.data)
             initial = Registration(instance=new_id("worker"), worker=self.worker.id)
@@ -185,6 +188,7 @@ class Agent:
         self.registration = checked(self.identity, Registration)
         if self.registration.worker != self.worker.id:
             raise Conflict("Worker root belongs to another inventory ID")
+        volumes(self.root, self.workspace.storage, "worker", publish=True)
         self.info = describe(
             self.workspace, self.worker, self.registration.instance, self.registration.owner
         )
@@ -373,6 +377,18 @@ class Agent:
             if self.closing:
                 raise Conflict("Worker shutting down")
             if req.action == "sample":
+                if req.registration:
+                    if (
+                        self.io_failed
+                        or self.draining
+                        or req.registration.resource_policy != self.info.resource_policy
+                    ):
+                        raise Conflict("Worker cannot bind this installation")
+                    try:
+                        self.bind(req.registration)
+                    except (OSError, IntegrityError):
+                        self.io_failed = True
+                        raise
                 return self.sample()
             if self.io_failed:
                 raise Conflict("Restart the worker to reconcile a storage error")

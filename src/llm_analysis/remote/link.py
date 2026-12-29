@@ -18,7 +18,7 @@ class LinkError(CoreError):
     """Only transport status codes, never raw connection details."""
 
 
-def command(remote: Remote) -> list[str]:
+def command(remote: Remote, *, maintenance: bool = False) -> list[str]:
     args = [
         "ssh",
         "-T",
@@ -39,7 +39,14 @@ def command(remote: Remote) -> list[str]:
         *args,
         "--",
         remote.host,
-        shlex.join([remote.executable, "--root", remote.root, "worker-channel"]),
+        shlex.join(
+            [
+                remote.executable,
+                "--root",
+                remote.root,
+                "worker-storage" if maintenance else "worker-channel",
+            ]
+        ),
     ]
 
 

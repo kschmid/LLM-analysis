@@ -1,0 +1,9 @@
+# Copy alongside your private recipes on the worker.
+# Each output identifies exactly one immutable release.
+entries:
+  harbor:
+    recipe: harbor-recipe.yaml
+    output: locks/harbor-demo.json
+  gpqa:
+    recipe: evalscope-recipe.yaml
+    output: locks/gpqa-demo.json

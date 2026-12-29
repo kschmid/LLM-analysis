@@ -132,6 +132,19 @@ def sync_dir(directory: Path) -> None:
         os.close(fd)
 
 
+def local(root: Path, *parts: str) -> Path:
+    """Check each managed component, including dangling links."""
+    path = root.joinpath(*parts)
+    if not path.is_relative_to(root) or ".." in path.parts:
+        raise IntegrityError("Storage target lies outside its root")
+    here = root
+    for part in path.relative_to(root).parts:
+        here = here / part
+        if here.is_symlink():
+            raise IntegrityError(f"Unexpected storage link at {here}")
+    return path
+
+
 def mkdir(path: Path) -> None:
     if path.is_dir():
         return

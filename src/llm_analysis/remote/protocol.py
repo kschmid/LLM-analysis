@@ -2,7 +2,7 @@
 
 from typing import Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from ..config import Count, Name, Positive, Quantity, Schema, Text, Versioned
 from ..execution import Outcome, Work
@@ -99,6 +99,7 @@ def seal(key: Ticket, outcome: Outcome) -> str:
 class Request(Versioned):
     action: Literal["sample", "dispatch", "observe", "interrupt", "read", "ack"]
     ticket: Ticket | None = None
+    registration: Binding | None = Field(default=None, exclude_if=lambda value: value is None)
     launch: Dispatch | None = None
     stop: Literal["pause", "cancel"] | None = None
     section: Literal["index", "evidence"] = "index"
@@ -107,6 +108,8 @@ class Request(Versioned):
 
     @model_validator(mode="after")
     def valid(self) -> Self:
+        if self.registration and self.action != "sample":
+            raise ValueError("Registration is only allowed on a sample")
         if (self.ticket is None) != (self.action == "sample"):
             raise ValueError("Required ticket missing or unexpected")
         if (self.launch is not None) != (self.action == "dispatch"):

@@ -82,6 +82,14 @@ def check(data: dict[str, Any], target: Platform, expected: str | None = None) -
         raise IntegrityError("Image identity changed. Keep the old image or initialize a new lock")
 
 
+def cache_alias(image_id: str) -> str:
+    return "llm-analysis:sha256-" + image_id[7:]
+
+
+def build_alias(content: str) -> str:
+    return "llm-analysis:build-" + content
+
+
 def verify_image(item: Image) -> bool:
     data = inspect(item.alias)
     if data is None:
@@ -193,7 +201,7 @@ class Images:
         bases: list[str] | None = None,
     ) -> str:
         check(data, self.target)
-        name = alias or "llm-analysis:sha256-" + data["Id"][7:]
+        name = alias or cache_alias(data["Id"])
         if not alias:
             other = inspect(name)
             if other is None:
@@ -274,7 +282,7 @@ class Images:
                 "bases": bases,
             }
         )
-        alias = f"llm-analysis:build-{content}"
+        alias = build_alias(content)
         if self.prior is not None and alias not in self.prior:
             raise IntegrityError("Build inputs differ from the saved manifest")
         if alias in self.items:

@@ -154,6 +154,8 @@ class Resolved(Versioned):
     rerun: bool
     max_retries: int = Field(ge=0)
     submitted_with: Runtime
+    replay_run: Name | None = Field(default=None, exclude_if=lambda s: s is None)
+    corpus_digest: SHA | None = Field(default=None, exclude_if=lambda s: s is None)
     resource_policy: Resources
     effort_override: Name | None = None
 
@@ -494,6 +496,8 @@ def resolve(
         rerun=rerun,
         effort_override=effort,
         submitted_with=runtime(),
+        replay_run=workspace.replay_run if plan.measurements else None,
+        corpus_digest=workspace.corpus_digest if plan.measurements else None,
         resource_policy=workspace.resources,
         max_retries=workspace.recovery.infrastructure_retries.max_retries_per_job,
     ).model_copy(deep=True)

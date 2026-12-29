@@ -28,7 +28,7 @@ from .state import (
     Snapshot,
     StateStore,
 )
-from .storage import Archive, bind_storage, storage_at
+from .storage import Archive, bind_storage, storage_at, volumes
 
 Stopped = Callable[[Active], bool]
 
@@ -78,6 +78,7 @@ class Scheduler:
         with self.store.ownership():
             if (self.root / ".llm-worker").exists():
                 raise Conflict("Dedicated worker roots cannot host the scheduler")
+            volumes(self.root, self.workspace.storage, "scheduler", publish=False)
             self.snapshot = self.store.read()
             if any(p.executor != self.executor for p in self.plans.values()):
                 raise Conflict("Unfinished work belongs to another executor")
@@ -92,6 +93,7 @@ class Scheduler:
             self.jobs.clear()
             if not self.store.current.exists():
                 self._save()
+            volumes(self.root, self.workspace.storage, "scheduler", publish=True)
             self.activity.clear()
             self.last_samples.clear()
             self.durations = Durations()

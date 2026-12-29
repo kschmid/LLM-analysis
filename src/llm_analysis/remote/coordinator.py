@@ -8,16 +8,17 @@ from pathlib import Path
 from ..application import Execution, executor_id
 from ..config import Name, Versioned, Worker
 from ..execution import Outcome, Work
-from ..files import CoreError, IntegrityError, Invalid, validate, write_json
+from ..files import CoreError, IntegrityError, Invalid, digest, validate, write_json
 from ..installation import Workspace
 from ..monitoring import Activity
 from ..planning import new_id
 from ..protocols import Result
-from ..resources import Sample, expired, reserved, zero
+from ..provenance import runtime
+from ..resources import Binding, Sample, expired, reserved, zero
 from ..scheduler import Scheduler
 from ..service import SchedulerService
 from ..state import Active, LivePlan, Receipt, checked
-from .checks import verify_host
+from .checks import suite_key, verify_host
 from .link import Link, LinkError
 from .protocol import Dispatch, Request, State, Ticket, seal, ticket
 from .transfer import Space, receive
@@ -165,6 +166,44 @@ class Cluster(SchedulerService):
                 expected.add(self.connected[key])
             if expected - {agent.instance}:
                 raise LinkError("worker_instance_changed")
+            # Bind a compatible worker before accepting a plan, including work paused
+            # before its first dispatch. Preview must never acquire a worker.
+            owner = self.engine.coordinator_id
+            if (
+                not preview
+                and not agent.owner
+                and owner
+                and self.engine.store.owned
+                and agent.worker == self.engine.workspace.workers[key]
+                and agent.runtime.source_sha256 == runtime().source_sha256
+                and agent.resource_policy == digest(self.engine.workspace.resources.model_dump())
+                and agent.runtime.core == runtime().core
+                and agent.fixture == (self.engine.workspace.fixtures is not None)
+                and any(
+                    agent.endpoints.get(name) == digest(profile.identity())
+                    for name, profile in self.engine.workspace.endpoints.items()
+                )
+                and any(
+                    agent.suites.get(suite) == suite_key(self.engine.workspace, suite)
+                    for suite in self.engine.workspace.definitions
+                )
+            ):
+                if pending:
+                    raise LinkError("unclaimed_worker_job")
+                binding = Binding(
+                    instance=agent.instance, owner=owner, resource_policy=agent.resource_policy
+                )
+                reply = await link(Request(action="sample", registration=binding))
+                bound = validate(Sample, reply["sample"])
+                if (
+                    not bound.agent
+                    or bound.agent.owner != owner
+                    or bound.agent.instance != agent.instance
+                    or bound.agent.worker != agent.worker
+                    or reply["pending"]
+                ):
+                    raise LinkError("worker_identity")
+                sample = bound
             active = {a.id: ticket(a) for a in self.engine.running if a.claim.remote}
             for state in pending:
                 entry = state.ticket

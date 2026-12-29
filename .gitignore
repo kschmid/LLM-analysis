@@ -79,3 +79,5 @@ dist/
 !/examples/measurebench-recipe.yaml
 /.llm-worker/
 !/examples/remote-installation.yaml
+/.llm-analysis-*
+!/examples/init-set.yaml

@@ -76,3 +76,15 @@ A separate SSH test used two isolated Debian guests, one x86-64 and one emulated
 The final native SSH run used an installed wheel on the coordinator and isolated releases of Harbor and EvalScope on x86-64 Linux. The worker ran an invented GPQA item, a model-driven Harbor task against a loopback model and a Harbor reference solution. All three grades and 478 files verified centrally. No pending worker entries or trial containers remained. A separate upgrade check resumed a paused 0.5.0 plan and verified its old and new grades.
 
 All 843 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 151 focused tests. Ruff, mypy, source distribution, wheel, loopback measurement, reuse, profile export and guide checks passed.
+
+## Shared storage and initialization 0.5.2
+
+An independent reviewer tested five staged revisions against the [storage requirements](../architecture/B-ESTABLISHED-BENCHMARKING.md#73-shared-datasets-and-image-retention). The [archive and initialization tests](../tests/test_retention.py), [Docker cases](../tests/test_image_retention.py) and [worker checks](../tests/test_remote_retention.py) include the defects reproduced during review. The final review passed all 39 selected checks on volume identity, upgrade and interrupted startup. It confirmed that a paused older plan remained paused after restoring a missing snapshot.
+
+- A fresh worker now checks for an overlapping endpoint and suite before registration. A copied lock grants no authority over local Docker tags. Remote cleanup checks the original coordinator, registration, assignment and acknowledgment. Lost or replaced state, worker and archive volumes prevent destructive actions.
+- Registry digests and local IDs share their reference checks. Missing runtime images cannot hide active dependencies of exports. Provider-owned tags stay unchanged on restore. Earlier base archives recover replay links and corpus references from verified native evidence.
+- Set preflight protects unselected source directories and archives. Initialization checks the actual cache volume as well as staging and Docker storage. Interrupted deletion resumes through an explicit action.
+
+An isolated Debian guest initialized two synthetic releases using unmodified Harbor and EvalScope. A stopped container blocked removal of a test image. After container cleanup, one verified export restored the exact original ID and build tag. Removing the export left the runtime image intact. Initialization detected a missing dataset and restored the same bytes. In a separate SSH exercise the coordinator identified the three remote inputs used by an earlier 478-file archive. A new worker registered before its first job, refused live removal and retired one selected test file after shutdown. The 0.5.1 upgrade test retained both grades across a pause and restart.
+
+All 917 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 208 focused tests. Ruff, mypy, source distribution, installed wheel, loopback measurement, reuse, profile export and guide checks passed.

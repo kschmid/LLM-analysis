@@ -15,6 +15,7 @@ from ..files import (
     digest,
     file_digest,
     load_config,
+    local,
     lock,
     mkdir,
     write_json,
@@ -174,6 +175,77 @@ def check_native(
             raise IntegrityError("Effective native protocol, defaults or task selection changed")
 
 
+def output_path(path: Path, root: Path, storage: Storage) -> Path:
+    """A user-supplied lock destination must never alter another managed object."""
+    from ..storage import storage_at
+
+    if path.suffix != ".json" or path.is_symlink() or (path.exists() and not path.is_file()):
+        raise Invalid("Choose a regular .json manifest path")
+    target = path.resolve()
+    root = root.resolve()
+    local(root, storage.datasets.store)
+    for name in (".llm-analysis-storage.json", ".llm-analysis-init.lock", ".llm-analysis-locks"):
+        local(root, name)
+    for folder in (root, *root.parents):
+        if (folder / "manifest.json").is_file() and (folder / "plan.yaml").is_file():
+            raise Invalid("Keep the initialization root outside saved archives")
+        if folder != root and (folder / ".llm-analysis-storage.json").exists():
+            bound = storage_at(folder)
+            if bound and any(
+                root.is_relative_to(folder / name)
+                for name in (
+                    bound.archive,
+                    bound.scheduler_state,
+                    bound.datasets.store,
+                    ".llm-worker",
+                    ".trials",
+                )
+            ):
+                raise Invalid("Nested initialization inside managed storage")
+    layouts = {root: storage}
+    for parent in target.parents:
+        if (parent / "manifest.json").is_file() and (parent / "plan.yaml").is_file():
+            raise Invalid("Keep initialization files outside saved archives")
+        if (parent / ".llm-analysis-storage.json").exists():
+            bound = storage_at(parent)
+            if bound:
+                layouts[parent] = bound
+    for where, layout in layouts.items():
+        paths = [
+            layout.archive,
+            layout.scheduler_state,
+            layout.datasets.store,
+            layout.catalog,
+            ".llm-worker",
+            ".trials",
+        ]
+        if (
+            target.is_relative_to(where)
+            and (target == where or target.relative_to(where).parts[0].startswith(".llm-analysis-"))
+        ) or any(
+            target.is_relative_to((where / folder).resolve())
+            or (where / folder).resolve().is_relative_to(target)
+            for folder in paths
+        ):
+            raise Invalid("Keep initialization outputs outside managed state, archives and caches")
+    return target
+
+
+def remember(root: Path, locked: Locked) -> None:
+    """Retain a local copy of each verified lock, independent of recipe locations."""
+    registry = root / ".llm-analysis-locks"
+    if registry.is_symlink():
+        raise IntegrityError("Initialization registry must be local")
+    record = registry / (locked.sha256 + ".json")
+    if record.is_symlink():
+        raise IntegrityError("Unsafe initialization record")
+    if record.exists():
+        if load_config(record, Locked) != locked:
+            raise IntegrityError("Existing initialization record changed")
+        return
+    write_json(record, locked.model_dump(), replace=False)
+
+
 def initialize(
     path: Path,
     output: Path,
@@ -185,8 +257,7 @@ def initialize(
 ) -> dict[str, Any]:
     if not 0 <= headroom < 100:
         raise Invalid("Invalid disk headroom")
-    if output.suffix != ".json" or output.is_symlink():
-        raise Invalid("Choose a regular .json manifest path")
+    output = output_path(output, root, storage)
     recipe = load_config(path, Recipe)
     parent = path.resolve().parent
     venv = (parent / recipe.venv).resolve()
@@ -195,8 +266,14 @@ def initialize(
         source = (parent / recipe.source.directory).resolve()
         if output.resolve().is_relative_to(source) or root.resolve().is_relative_to(source):
             raise Invalid("Keep the cache and manifest outside the dataset source")
+    from ..storage import bind_storage, storage_at
+
+    existing = storage_at(root)
+    if existing is not None and existing != storage:
+        raise Conflict("Storage configuration differs from the initialized root")
     if apply:
         mkdir(root)
+        bind_storage(root, storage)
     with (
         lock(root / ".llm-analysis-init.lock") if apply else contextlib.nullcontext(),
         tempfile.TemporaryDirectory(prefix="llm-init-", dir=root if apply else None) as temp,
@@ -215,6 +292,23 @@ def initialize(
                 "missing": ["disk headroom"],
                 "disk": space,
             }
+
+        def cache_space(ref: DatasetRef | None, size: int | None) -> bool:
+            # Cache and staging can be separate filesystems. Check the actual
+            # destination again after any build or download.
+            if ref:
+                local(root.resolve(), storage.datasets.store, ref.sha256[:2], ref.sha256)
+            required = 0 if ref and cache.available(ref) else size
+            target = cache.location(ref).parent if ref else cache.path
+            usable = available(target if target.exists() else cache.path, headroom)
+            space["cache_available_after_headroom"] = max(0, usable)
+            space["additional_cache_bytes"] = required
+            if (required and usable < required) or (required is None and usable <= 0):
+                space["sufficient"] = False
+                if apply:
+                    raise Invalid("Insufficient free disk after dataset cache headroom")
+                return False
+            return True
 
         def recheck() -> None:
             if available(stage, headroom) <= 0:
@@ -238,6 +332,15 @@ def initialize(
         packed: Path | None = None
         if recipe.source.directory and (not prior or (parent / recipe.source.directory).exists()):
             dataset, packed = snapshot(recipe, parent, venv, stage, release, headroom)
+        ref = prior.manifest.dataset if prior else dataset
+        required = prior.manifest.bytes if prior else packed.stat().st_size if packed else None
+        if not cache_space(ref, required):
+            return {
+                "operation": "preview",
+                "ready": False,
+                "missing": ["dataset cache headroom"],
+                "disk": space,
+            }
         if prior:
             m = prior.manifest
             if dataset and dataset != m.dataset:
@@ -249,6 +352,7 @@ def initialize(
                         dataset, packed = snapshot(recipe, parent, venv, stage, release, headroom)
                     if available(stage, headroom) < m.bytes:
                         raise Invalid("Insufficient space for cache repair")
+                    cache_space(m.dataset, m.bytes)
                     cache.put(packed, m.dataset)
                 else:
                     missing.append("dataset")
@@ -275,6 +379,8 @@ def initialize(
                     raise IntegrityError("Cannot restore locked images from this installation")
             if not missing:
                 check_native(prior, cache, venv, stage)
+                if apply:
+                    remember(root, prior)
             return {
                 **summary(prior, cache, missing, "verified" if not missing else "incomplete"),
                 "disk": space,
@@ -291,6 +397,8 @@ def initialize(
         if not dataset or not packed:
             dataset, packed = snapshot(recipe, parent, venv, stage, release, headroom)
         size = packed.stat().st_size
+        if apply:
+            cache_space(dataset, size)
         if available(stage, headroom) < size * 2:
             raise Invalid("Insufficient space to inspect the dataset snapshot")
         unpack(packed, stage / "data", max_bytes=size)
@@ -330,9 +438,11 @@ def initialize(
         if apply:
             if available(stage, headroom) < size:
                 raise Invalid("Insufficient space to commit dataset cache")
+            cache_space(dataset, size)
             cache.put(packed, dataset)
             if any(not verify_image(i) for i in images.items.values()):
                 raise IntegrityError("A required image disappeared during initialization")
             recheck()
             write_json(output, new.model_dump(), replace=False)
+            remember(root, new)
         return {**summary(new, cache, [], "initialized" if apply else "preview"), "disk": space}

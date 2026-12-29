@@ -13,16 +13,18 @@ from .application import application, executor_id
 from .base.corpus import generate, preserve
 from .base.replay import update_profile
 from .base.settings import MeasurementProfile
+from .bench.collection import Collection, initialize_set
 from .bench.prepare import initialize
 from .config import Plan, Resources, Schema, Storage
 from .execution import simulated_usage
-from .files import Conflict, CoreError, Invalid, load_config
+from .files import Conflict, CoreError, Invalid, load_config, loads, validate
 from .generation import RequestWindow
-from .installation import SCHEMAS, load_workspace
+from .installation import SCHEMAS, load_maintenance, load_workspace
 from .monitoring import Reading
 from .planning import Job, Resolved
 from .protocols import Artifacts, Result
 from .resources import Observation
+from .retention.model import Query, WorkerRequest
 from .scheduler import Scheduler
 from .service import Request, address, request
 from .state import FINISHED, LivePlan, Receipt, ReceiptEnvelope, Snapshot
@@ -31,6 +33,8 @@ from .storage import Archive, Manifest, storage_at, verify
 
 CONTRACTS: dict[str, type[Schema]] = {
     **SCHEMAS,
+    "init-set": Collection,
+    "storage-query": Query,
     "result": Result,
     "job": Job,
     "resolved-plan": Resolved,
@@ -69,10 +73,14 @@ def parser() -> argparse.ArgumentParser:
     init = commands.add_parser("init", help="preview or initialize an external benchmark")
     init.add_argument("recipe", type=Path)
     init.add_argument("--output", type=Path, required=True)
-    init.add_argument("--apply", action="store_true")
-    init.add_argument("--storage", type=Path)
-    init.add_argument("--resources", type=Path)
-    init.add_argument("--json", action="store_true")
+    batch = commands.add_parser("init-set", help="preview or initialize a set of benchmark recipes")
+    batch.add_argument("collection", type=Path)
+    batch.add_argument("--only", action="append", metavar="NAME")
+    for initializer in (init, batch):
+        initializer.add_argument("--apply", action="store_true")
+        initializer.add_argument("--storage", type=Path)
+        initializer.add_argument("--resources", type=Path)
+        initializer.add_argument("--json", action="store_true")
     corpus = commands.add_parser("corpus", help="materialize a frozen standard corpus")
     corpus.add_argument("profile", type=Path)
     corpus.add_argument("--store", required=True, type=Path)
@@ -91,6 +99,23 @@ def parser() -> argparse.ArgumentParser:
     )
     worker.add_argument("--worker", required=True)
     commands.add_parser("worker-channel", help="bridge an SSH connection to the local worker")
+    commands.add_parser("worker-storage", help="handle a single offline worker maintenance request")
+    maintenance = commands.add_parser(
+        "storage", help="inventory storage or preview one targeted action"
+    )
+    maintenance.add_argument("--worker", metavar="ID")
+    maintenance.add_argument("--json", action="store_true")
+    maintenance.add_argument("--apply", action="store_true")
+    actions = maintenance.add_mutually_exclusive_group()
+    for flag in (
+        "remove-run",
+        "remove-dataset",
+        "remove-image",
+        "preserve-image",
+        "restore-image",
+        "remove-export",
+    ):
+        actions.add_argument("--" + flag, metavar="ID")
     restart = commands.add_parser(
         "verified-restart", help="record an independently confirmed endpoint restart"
     )
@@ -362,23 +387,51 @@ async def run(args: argparse.Namespace) -> int:
         else:
             load_config(args.path, CONTRACTS[args.kind])
         print(f"Valid {args.kind}")
-    elif action == "init":
+    elif action in {"init", "init-set"}:
         layout = storage_at(args.root)
         options = load_config(args.storage, Storage) if args.storage else (layout or Storage())
         if layout and options != layout:
             raise Invalid("Storage layout differs from existing installation")
-        _json(
-            initialize(
-                args.recipe,
-                args.output,
-                args.root,
-                options,
-                apply=args.apply,
-                headroom=load_config(args.resources, Resources).headroom.disk_percent
-                if args.resources
-                else 10,
-            )
+        margin = (
+            load_config(args.resources, Resources).headroom.disk_percent if args.resources else 10
         )
+        if action == "init-set":
+            _json(
+                initialize_set(
+                    args.collection,
+                    args.root,
+                    options,
+                    only=args.only,
+                    apply=args.apply,
+                    headroom=margin,
+                )
+            )
+        else:
+            _json(
+                initialize(
+                    args.recipe, args.output, args.root, options, apply=args.apply, headroom=margin
+                )
+            )
+    elif action == "storage":
+        from .retention.manage import manage
+
+        params: dict[str, Any] = {"apply": args.apply}
+        for option, value in vars(args).items():
+            if option.startswith(("remove_", "preserve_", "restore_")) and value:
+                operation, kind = option.split("_", 1)
+                params.update(operation=operation, kind=kind, key=value)
+        query = validate(Query, params)
+        maintenance = load_maintenance(config) if args.config or config.exists() else None
+        report = manage(args.root, query, maintenance, worker_id=args.worker)
+        _json(report)
+        return 1 if report.get("blockers") else 0
+    elif action == "worker-storage":
+        from .retention.manage import MAX_REQUEST, worker
+
+        raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
+        if len(raw) > MAX_REQUEST:
+            raise Invalid("Worker maintenance request exceeds limit")
+        _json(worker(args.root, validate(WorkerRequest, loads(raw))))
     elif action == "verify":
         manifest = verify(args.directory)
         print(f"Verified {manifest.run_id}  {len(manifest.files)} files")

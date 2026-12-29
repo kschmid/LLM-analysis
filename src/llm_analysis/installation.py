@@ -96,6 +96,8 @@ class Workspace:
 
     prepared: dict[str, tuple[Locked, Path | None]] = field(default_factory=dict)
     remotes: dict[str, Remote] = field(default_factory=dict)
+    replay_run: str | None = None
+    corpus_digest: str | None = None
 
     def profile(self, name: str) -> EndpointProfile:
         if name not in self.endpoints:
@@ -129,11 +131,19 @@ def _index(root: Path, paths: list[str], model: type[T], key: str) -> dict[str, 
     return out
 
 
-def load_workspace(path: Path) -> Workspace:
+@dataclass(frozen=True)
+class Maintenance:
+    storage: Storage
+    resources: Resources
+    remotes: dict[str, Remote]
+    prepared: dict[str, tuple[Locked, Path | None]]
+    replay: Replay | None
+
+
+def _inventory(path: Path) -> tuple[Installation, Inventory, dict[str, Worker]]:
     config = load_config(path, Installation)
     root = path.parent
     inventory = load_config(root / config.inventory, Inventory)
-    base = (root / config.inventory).parent
     workers = {w.id: w for w in inventory.workers}
     for worker in workers.values():
         if worker.id in config.remotes and "native" in (worker.os, worker.arch):
@@ -147,6 +157,33 @@ def load_workspace(path: Path) -> Workspace:
     for remote in config.remotes.values():
         if remote.ssh_config:
             remote.ssh_config = str((root / remote.ssh_config).resolve())
+    return config, inventory, workers
+
+
+def load_maintenance(path: Path) -> Maintenance:
+    """Maintenance stays available without replay data, endpoint profiles or runtimes."""
+    config, inventory, _ = _inventory(path)
+    root = path.parent
+    base = (root / config.inventory).parent
+    native = {}
+    for binding in config.prepared:
+        saved, venv = prepared(root, binding)
+        native[saved.sha256] = (saved, venv)
+    if config.replay:
+        config.replay.archive = str((root / config.replay.archive).resolve())
+    return Maintenance(
+        load_config(base / inventory.storage_policy, Storage),
+        load_config(base / inventory.resource_policy, Resources),
+        config.remotes,
+        native,
+        config.replay,
+    )
+
+
+def load_workspace(path: Path) -> Workspace:
+    config, inventory, workers = _inventory(path)
+    root = path.parent
+    base = (root / config.inventory).parent
     profiles = {}
     for filename in config.endpoints:
         owner = root / filename
@@ -184,6 +221,7 @@ def load_workspace(path: Path) -> Workspace:
         definitions[key] = recipe.definition
         suites[key] = suite(saved)
         environments.benchmarks[key] = recipe.environment
+    replay_run = None
     if config.replay and not measurements:
         raise Invalid("A replay requires a measurement profile")
     if measurements:
@@ -195,6 +233,9 @@ def load_workspace(path: Path) -> Workspace:
 
             config.replay.archive = str((root / config.replay.archive).resolve())
             origin = source_attempt(Path(config.replay.archive), config.replay.attempt_id)
+            from .state import LivePlan, checked
+
+            replay_run = checked(Path(config.replay.archive) / "status.json", LivePlan).id
             evidence = file_digest(origin / "index.json")
             corpus = load_config(origin / "corpus.json", Corpus)
             if load_config(origin / "measurement.json", MeasurementProfile) != measurements:
@@ -286,6 +327,8 @@ def load_workspace(path: Path) -> Workspace:
         config.replay,
         native,
         config.remotes,
+        replay_run,
+        digest(corpus.model_dump()) if measurements else None,
     )
 
 
