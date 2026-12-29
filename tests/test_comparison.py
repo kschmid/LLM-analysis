@@ -281,7 +281,11 @@ def test_performance_separate_reference_and_cold_warm(tmp_path, histories):
     a, b = [run_base(tmp_path / n, Overlap(), categories=SPEED, endpoint=ep)[0] for n in ("a", "b")]
     pair = join(histories["original"], b, performance_reference=a)
     throughput = [p for p in pair.points if "aggregate_tokens_per_second" in p.metrics]
-    assert len(throughput) == 58 and {p.conditions["cache"] for p in throughput} == {"cold", "warm"}
+    # One single-stream layout and four concurrent layouts, each cold and warm.
+    assert len(throughput) == 2 * (4 + 4 * 5) and {p.conditions["cache"] for p in throughput} == {
+        "cold",
+        "warm",
+    }
     assert {p.reference_id for p in throughput} == {a.name}
     for point in throughput:
         values = point.metrics

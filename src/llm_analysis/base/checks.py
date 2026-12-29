@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import Field
 
 from ..config import Count, Positive, Text, Versioned
-from ..files import Invalid, digest, loads
+from ..files import IntegrityError, Invalid, digest, loads
 from ..transport import Json, Reply
 from .capacity import Finding
 from .corpus import Codec
@@ -118,6 +118,33 @@ def check_records(case: Case, answers: list[Reply]) -> list[Json]:
                 }
             )
     return data
+
+
+def client_overlap(p: int, info: Json) -> str | None:
+    """A positive intersection is necessary for submitted concurrency above one.
+
+    Older archives have only total wall time. If even the two shortest durations
+    sum to more than the wall time, all intervals intersect. Never infer GPU
+    co-residency or physical batch membership from client-side intervals.
+    """
+    if info.get("submitted_streams") != p or any(
+        len(info[k]) != p
+        for k in ("per_stream", "latency_ms", "actual_output_tokens", "cached_tokens")
+    ):
+        raise IntegrityError("Incomplete performance group")
+    if p == 1:
+        return "single_request"
+    if intervals := info.get("client_intervals_seconds"):
+        if len(intervals) != p or any(
+            a < 0 or b < a or b > info["wall_seconds"] + 1e-8 for a, b in intervals
+        ):
+            raise IntegrityError("Invalid request interval")
+        if min(b for _, b in intervals) > max(a for a, _ in intervals):
+            return "captured_overlap"
+        return None
+    if sum(sorted(info["latency_ms"])[:2]) > 1000 * info["wall_seconds"]:
+        return "overlap_proven_by_durations"
+    return None
 
 
 def _performance(case: Case, answers: list[Reply], wall: float) -> Json:
@@ -257,6 +284,10 @@ def assess(
             return Finding(verdict="inconclusive", reason="performance_layout_unverified"), details
         if details.get("cache_verified") is False:
             return Finding(verdict="inconclusive", reason="cache_state_unverified"), details
+        if not client_overlap(case.parallelism, details):
+            return Finding(
+                verdict="inconclusive", reason="concurrent_client_load_unverified"
+            ), details
     else:
         first = answers[0]
         if _changed_budget(first, case):

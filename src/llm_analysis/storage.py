@@ -760,12 +760,13 @@ class Archive:
             return
         if row["benchmark"] == "base-analysis" and row["grade_validity"] == "not_applicable":
             # Older releases could accept conflicting capacity or server evidence.
-            from .base.consistency import archived_problem
+            from .base.consistency import archived_problem, legacy_gap
 
             folder = self.folder(row["run_id"]) / "native" / row["job_id"] / row["attempt_id"]
-            if not read_json(folder / "index.json").get(
-                "attempt_consistency_checked"
-            ) and archived_problem(folder):
+            evidence = read_json(folder / "index.json")
+            if not evidence.get("attempt_consistency_checked") and archived_problem(folder):
+                return
+            if not evidence.get("request_evidence_checked") and legacy_gap(folder, evidence):
                 return
         key = row["identity"], int(row["repetition"])
         old = index.get(key)

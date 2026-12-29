@@ -5,10 +5,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ..base.capacity import Finding
-from ..base.checks import Case, residency
+from ..base.checks import Case, client_overlap, residency
 from ..base.consistency import CapacityChecks, values
 from ..base.evidence import input_identity, observations
-from ..base.numerical import decode_samples
+from ..base.numerical import MissingDistribution, alternatives, decode_samples
 from ..base.settings import BASE, VERSION, Retrieval
 from ..config import CAPACITY_CONFLICTS, SERVER_CONFLICTS, Point
 from ..files import IntegrityError, Invalid, digest, read_json
@@ -33,6 +33,8 @@ class Probe:
     fingerprints: tuple[str, ...]
     controls: tuple[Json, ...]
     decode_sources: tuple[str | None, ...]
+    attempt_fingerprints: tuple[str, ...] = ()
+    renderer: tuple[str, bool] | None = None
     server_issue: str | None = None
     capacity_issue: str | None = None
     capacity: Finding | None = None
@@ -102,6 +104,11 @@ class Probe:
             kind, key, _ = self.tokenizer
             if kind not in ("bytes", "tokenizers") or (kind == "tokenizers" and not key):
                 return "unknown_tokenizer_mapping"
+        if self.case.family == "numerical" and self.case.scenario == "prefill":
+            if self.renderer != other.renderer:
+                return "rendered_prefix_mismatch"
+            if self.renderer is None or not self.renderer[1]:
+                return "rendered_prefix_unverified"
         if self.inputs != other.inputs:
             return "different_input_or_sampling"
         if self.case.records != other.case.records:
@@ -154,6 +161,33 @@ def argument_forms(raw: Json, calls: list[Json]) -> list[str]:
     return forms
 
 
+def renderer_identity(system: Json, raw: Json) -> tuple[str, bool]:
+    """Bind the chat renderer and any supplied evidence about the formatted IDs."""
+    fields = ["relay_revision", "tokenizer", "tokenizer_revision"]
+    chat = system.get("interface", {}).get("input_mode") == "chat"
+    if chat:
+        fields.extend(("template", "template_revision"))
+    serving = (system.get("deployment") or {}).get("serving_settings", {})
+    known = any(
+        type(value) is int or (isinstance(value, str) and value.strip())
+        for value in (serving.get("template"), serving.get("template_revision"))
+    )
+    stamps = [
+        trace["prefix_sha256"]
+        for packet in raw["raw"]
+        if isinstance(trace := packet.get("llm_analysis"), dict) and "prefix_sha256" in trace
+    ]
+    stamp = stamps[0] if stamps else None
+    valid = not stamps or (
+        isinstance(stamp, str)
+        and len(stamp) == 64
+        and all(c in "0123456789abcdef" for c in stamp)
+        and all(v == stamp for v in stamps)
+    )
+    key = digest([{k: serving[k] for k in fields if k in serving}, stamp])
+    return key, valid and (not chat or known or bool(stamps))
+
+
 def read_probe(
     row: Json, case_path: Path, item: Selection, index: Json, system: Json, checks: CapacityChecks
 ) -> Probe:
@@ -186,6 +220,24 @@ def read_probe(
             reason="unverified_server_fingerprint",
             evidence=finding.evidence,
         )
+    if (
+        case.family == "performance"
+        and finding.verdict == "confirmed"
+        and not client_overlap(case.parallelism, row["details"])
+    ):
+        finding = Finding(
+            verdict="inconclusive",
+            reason="concurrent_client_load_unverified",
+            evidence=finding.evidence,
+        )
+    renderer = None
+    if case.scenario == "prefill" and finding.verdict == "confirmed":
+        raw = read_json(case_path / "response-0.json")
+        renderer = renderer_identity(system, raw)
+        try:
+            alternatives(raw["raw"], index.get("tokenizer"))
+        except MissingDistribution as exc:
+            finding = Finding(verdict="inconclusive", reason=str(exc), evidence=finding.evidence)
     if case.scenario == "decode" and finding.verdict == "confirmed":
         raw = read_json(case_path / "response-0.json")
         confirmed = decode_samples(requests[0], Reply(raw=raw["raw"]), None)
@@ -242,6 +294,7 @@ def read_probe(
             index.get("tokenizer_sha256"),
             system.get("interface", {}).get("input_mode"),
         ),
+        renderer=renderer,
         frozen=deterministic,
         protocol=index.get("protocol_version", "unknown"),
         fingerprints=fingerprints,
@@ -273,7 +326,7 @@ def read_probe(
 
 
 def reviewed_capacity(
-    item: Selection, profile: Json, system: Json, index: Json, probes: list[Probe]
+    item: Selection, profile: Json, system: Json, index: Json, probes: list[Probe], rows: list[Json]
 ) -> Json:
     """Check that the marker describes the frozen plan without manufacturing any probes."""
     from ..base.repeats import RepeatChecks
@@ -306,8 +359,16 @@ def reviewed_capacity(
         ):
             raise IntegrityError("Inconsistent inherited capacity record")
         checks = RepeatChecks()
-        for p in probes:
-            checks.observe(p.case, p.finding, p.details)
+        revised: set[str] = set()
+        for p, row in zip(probes, rows, strict=True):
+            # Validate an old decision using the findings the reviewer actually had.
+            # The comparison still uses today's evidence checks on every probe.
+            original = Finding.model_validate(row["finding"])
+            if original != p.finding and not index.get("request_evidence_checked"):
+                revised.add(p.finding.reason)
+                checks.observe(p.case, original, p.details)
+            else:
+                checks.observe(p.case, p.finding, p.details)
             if (
                 p.case.family == "retrieval"
                 and {"parallelism": p.case.parallelism, "context": p.case.context} in points
@@ -323,6 +384,8 @@ def reviewed_capacity(
             or checks.complete(expected)
         ):
             raise IntegrityError("Insufficient repeat checks for inherited capacity")
+        if revised:
+            marker = {**marker, "reassessment": "inconclusive", "reasons": sorted(revised)}
     return {
         "capacity_review": marker,
         "inherited_points": points,
@@ -402,7 +465,10 @@ class Series:
                 for i, row in enumerate(rows)
             ]
             server_issue = None
-            if len({f for p in probes for f in p.fingerprints}) > 1:
+            stamps = tuple(sorted({f for p in probes for f in p.fingerprints}))
+            if stamps:
+                probes = [replace(p, attempt_fingerprints=stamps) for p in probes]
+            if len(stamps) > 1:
                 server_issue = "server_fingerprint_changed"
             elif any(p.finding.reason == "unverified_server_fingerprint" for p in probes):
                 server_issue = "unverified_server_fingerprint"
@@ -430,7 +496,7 @@ class Series:
                     )
                     for p in probes
                 ]
-            review = reviewed_capacity(selected, profile, system, index, probes)
+            review = reviewed_capacity(selected, profile, system, index, probes, rows)
             if review:
                 marker = review["capacity_review"]
                 if marker.get("source"):

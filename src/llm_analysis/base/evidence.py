@@ -47,6 +47,7 @@ class Journal:
         self.repeat: RepeatChecks | None = None
         self.servers = Fingerprints()
         self.capacity = CapacityChecks()
+        self.accounting_conflict = False
 
     def _save(self, case: Case, finding: Finding, details: Json, key: str, count: int) -> Finding:
         folder = f"case-{len(self.cases):06d}"
@@ -82,10 +83,25 @@ class Journal:
         write_json(folder / "case.json", case.model_dump(), replace=False)
         return self._save(case, Finding(verdict="unsupported", reason=reason), {}, digest([]), 0)
 
+    def fixed_allowed(self) -> bool:
+        """A missing tokenizer or trace cannot establish a capacity rejection."""
+        return (
+            not self.capacity.rejected and not self.servers.problem and not self.accounting_conflict
+        )
+
+    def request_limit(self, case: Case) -> int:
+        if case.family == "functional" and not self.points and self.fixed_allowed():
+            # The same bounded request is permitted in a standalone functional plan.
+            # Do not publish or inherit the declared point as measured capacity.
+            return supported(self.client.profile.points(), case.parallelism)
+        return supported(self.points, case.parallelism)
+
     def validate(self, case: Case, bodies: list[Json]) -> str | None:
         endpoint = self.client.profile
         options = self.client.options
-        maximum = supported(self.points, case.parallelism)
+        if self.accounting_conflict:
+            return "prior_formatted_length_conflict"
+        maximum = self.request_limit(case)
         if not maximum or case.context > maximum:
             return "outside_target_profile"
         if endpoint.output_ceiling and case.reserved_output > endpoint.output_ceiling:
@@ -131,7 +147,7 @@ class Journal:
         issue = await joined(self.validate, case, bodies)
         if issue:
             return await self.missing(case, issue)
-        maximum = supported(self.points, case.parallelism)
+        maximum = self.request_limit(case)
         estimates: list[int] = []
         source = "input_plus_framing"
         if case.scenario != "decode":
@@ -158,6 +174,15 @@ class Journal:
                 elif self.client.profile.operator_limits:
                     return await self.missing(case, "missing_formatted_input_bound")
                 else:
+                    # For a hosted service without a counter, screen out requests
+                    # with too little room even for the plain text at a byte per
+                    # token. This estimate never proves a capacity or operator cap.
+                    for body in bodies:
+                        content = body["messages"][0]["content"]
+                        if isinstance(content, list):
+                            content = "".join(part.get("text", "") for part in content)
+                        if len(content.encode()) + case.reserved_output > maximum:
+                            return await self.missing(case, "missing_formatted_input_bound")
                     source = "unavailable"
             if any(n + case.reserved_output > maximum for n in estimates):
                 return await self.missing(case, "formatted_request_exceeds_context")
@@ -230,6 +255,7 @@ class Journal:
             )
             for i, a in enumerate(answers)
         ):
+            self.accounting_conflict = True
             finding = Finding(verdict="inconclusive", reason="actual_formatted_length_conflict")
         self.capacity.observe(
             case,

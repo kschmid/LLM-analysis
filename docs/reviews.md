@@ -201,3 +201,13 @@ The last review rebuilt 153 synthetic archives from ten versions. The scheduler 
 The separate Linux integration check used unmodified EvalScope 1.16.0 with eight synthetic questions. Two answers passed and six received valid zeros. The native and offline scores both came to 0.25. Reusing the result kept all eight references without another model call. On macOS, the installed wheel reconstructed a mixed collection of 68 archives, including the Linux results and earlier releases. All 124 original item grades matched the corresponding reports. Cold, warm and rebuilt catalogs agreed on all 170 rows.
 
 All 1,701 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. The ARM64 emulator passed 418 selected tests and 217 focused checks after the final pointer change. The installed wheel, source distribution, Ruff, mypy, schemas and documentation passed. The upgrade from 0.8.0 retained both grades including zero.
+
+## Integrated base analysis 0.8.2
+
+Three independent reviews followed the measurement from the submitted profile through the actual request, the archived evidence, reuse and the offline decision. The [integration tests](../tests/test_integrated_base.py) cover hosted APIs with limited telemetry, token boundaries, different renderers and server identities, client overlap and ambiguous byte fragments. Independent fixed answers remain available when a server cannot demonstrate capacity. Parallel measurements need evidence of overlap. An ambiguous prefill position or different server cannot widen a baseline's numerical tolerance.
+
+The last review also checked 22 request accounting cases and eight renderer comparisons. In a separate replay of a 0.8.1 archive, four valid fixed answers remained usable, four ambiguous prefill observations were excluded and the numerical decision became inconclusive. The archived bytes remained unchanged.
+
+Six installed-wheel runs on synthetic HTTP services confirmed the matching case, detected drift confined to the second slot after a peer finished, fell back to measurement on a changed deployment and reported incomplete coverage when a required position was missing. Older portable archives from 0.5.2 gave identical decisions on macOS and both Linux architectures.
+
+All 1,731 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. The ARM64 emulator passed 196 selected tests and 167 on the final revision. Ruff, mypy, schemas, documentation, the source distribution and the installed wheel passed. A paused plan from 0.8.1 resumed with its original grades.

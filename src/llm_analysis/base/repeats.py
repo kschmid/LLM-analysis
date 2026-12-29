@@ -18,7 +18,9 @@ class RepeatChecks:
     def observe(self, case: Case, finding: Finding, details: Json) -> None:
         if self.doubt:
             return
-        if finding.verdict != "confirmed":
+        if finding.reason == "concurrent_client_load_unverified":
+            self.doubt = "unverified_performance_overlap"
+        elif finding.verdict != "confirmed":
             self.doubt = "unconfirmed_" + case.family
         elif case.records and details.get("retrieval_accuracy") != 1:
             # A wrong answer warrants a fresh check and remains a separate observation.

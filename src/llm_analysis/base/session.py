@@ -65,9 +65,7 @@ class Session:
                     self.points = self.endpoint.points()
                 else:
                     await self.capacity()
-            elif category == "functional" and (
-                "capacity" not in self.settings.categories or self.points
-            ):
+            elif category == "functional":
                 for name, fields in fixed(self.settings):
                     await self.log.execute(
                         Case(family="functional", scenario=name, reserved_output=self.output),
@@ -336,7 +334,9 @@ class Session:
                 [
                     slots
                     for slots in self.settings.numerical.layouts
-                    if slots not in layouts and max(slots) < maximum
+                    if slots != list(range(len(slots)))
+                    and slots not in layouts
+                    and max(slots) < maximum
                 ]
             )
         for slots in layouts:

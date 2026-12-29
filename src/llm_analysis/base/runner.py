@@ -156,6 +156,7 @@ class BaseRunner:
             replay_index_sha256=origin_sha,
             protocol_version=VERSION,
             attempt_consistency_checked=True,
+            request_evidence_checked=True,
             **review_fields,
             prior_capacity=work.profile.capacity_evidence.model_dump()
             if work.profile.capacity_evidence

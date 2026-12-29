@@ -7,7 +7,7 @@ from typing import Any
 from ..files import Invalid, read_json
 from ..transport import Reply
 from .capacity import Finding
-from .checks import Case, residency
+from .checks import Case, client_overlap, residency
 
 
 def values(fingerprint: Any, packets: list[dict[str, Any]]) -> set[str]:
@@ -59,6 +59,30 @@ class CapacityChecks:
         if any(p >= q and n >= m for p, n in self.accepted for q, m in self.rejected):
             return "non_monotonic"
         return None
+
+
+def legacy_gap(folder: Path, index: dict) -> bool:
+    """Revalidate older success claims before allowing reuse on an upgraded scheduler."""
+    from .evidence import observations
+    from .numerical import MissingDistribution, alternatives
+
+    if not any(case["family"] in {"performance", "numerical"} for case in index["cases"]):
+        return False
+    for i, row in enumerate(observations(folder)):
+        case = row["case"]
+        if row["finding"]["verdict"] != "confirmed":
+            continue
+        if case["family"] == "performance" and not client_overlap(
+            case["parallelism"], row["details"]
+        ):
+            return True
+        if case["scenario"] == "prefill":
+            raw = read_json(folder / f"case-{i:06d}" / "response-0.json")
+            try:
+                alternatives(raw["raw"], index.get("tokenizer"))
+            except MissingDistribution:
+                return True
+    return False
 
 
 def archived_problem(folder: Path) -> str | None:

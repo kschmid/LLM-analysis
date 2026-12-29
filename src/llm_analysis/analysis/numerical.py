@@ -157,7 +157,11 @@ def calibration_issue(left: Probe, control: Probe | None, used: set[str]) -> str
         return control.reason
     if control.attempt in used:
         return "calibration_reuses_observation"
-    if left.fingerprints != control.fingerprints or len(left.fingerprints) > 1:
+    if (
+        left.attempt_fingerprints != control.attempt_fingerprints
+        or left.fingerprints != control.fingerprints
+        or len(left.fingerprints) > 1
+    ):
         return "calibration_fingerprint_changed"
     return left.incompatible(control)
 

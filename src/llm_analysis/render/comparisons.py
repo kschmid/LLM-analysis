@@ -87,6 +87,10 @@ def sources(page: Page, pair: Comparison) -> None:
             isinstance(r, dict) and r.get("source_status") == "unavailable" for r in reviews
         ):
             modes.add("Original evidence unavailable")
+        if isinstance(reviews, list) and any(
+            isinstance(r, dict) and r.get("reassessment") == "inconclusive" for r in reviews
+        ):
+            modes.add("Repeat evidence now inconclusive")
         caption = " · ".join([compact(key), *sorted(modes)])
         deployment = record.system.get("deployment") or {}
         engine = " ".join(

@@ -150,7 +150,9 @@ def test_replay_exact_no_new_search(tmp_path):
 
 
 def test_performance_opt_in(tmp_path):
-    _, _, rows, result = run_base(tmp_path, categories=["capacity", "performance"])
+    from test_comparison import Overlap
+
+    _, _, rows, result = run_base(tmp_path, Overlap(), categories=["capacity", "performance"])
     assert result.complete, [
         (r["case"]["scenario"], r["finding"])
         for r in rows

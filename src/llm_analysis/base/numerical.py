@@ -45,10 +45,51 @@ def distribution(values: list[Json], k: int, codec: Codec | None = None) -> Json
     }
 
 
+def alternatives(raw: list[Json], kind: str | None) -> list[Json]:
+    """Check token byte identity even on readers without the original vocabulary."""
+    try:
+        logprobs = raw[0]["choices"][0]["logprobs"]
+        if "content" in logprobs:
+            source = logprobs["content"][0]["top_logprobs"]
+        else:
+            top = logprobs["top_logprobs"][0]
+            source = (
+                [{"token": t, "logprob": p} for t, p in top.items()]
+                if isinstance(top, dict)
+                else top
+            )
+        if not isinstance(source, list) or not source:
+            raise MissingDistribution("token_probabilities_unavailable")
+        for item in source:
+            if "token_id" in item:
+                if type(item["token_id"]) is not int:
+                    raise MissingDistribution("invalid_token_id")
+                continue
+            word = item["token"]
+            data = item.get("bytes")
+            if data is not None:
+                if (
+                    not isinstance(data, list)
+                    or not data
+                    or any(type(b) is not int or not 0 <= b <= 255 for b in data)
+                ):
+                    raise MissingDistribution("invalid_token_bytes")
+                if kind == "bytes" and len(data) == 1:
+                    continue
+                if bytes(data) != word.encode("utf-8"):
+                    raise MissingDistribution("ambiguous_token_bytes")
+            elif "\ufffd" in word:
+                # A replacement glyph can stand for any one of many byte fragments.
+                raise MissingDistribution("ambiguous_token_bytes")
+        return source
+    except MissingDistribution:
+        raise
+    except (TypeError, KeyError, IndexError, ValueError, AttributeError):
+        raise MissingDistribution("token_probabilities_unavailable") from None
+
+
 def _token_id(codec: Codec, item: Json) -> int:
     if "token_id" in item:
-        if type(item["token_id"]) is not int:
-            raise MissingDistribution("invalid_token_id")
         return int(item["token_id"])
     word = item["token"]
     if (
@@ -56,8 +97,6 @@ def _token_id(codec: Codec, item: Json) -> int:
         and item.get("bytes") is not None
         and len(item["bytes"]) == 1
     ):
-        if type(item["bytes"][0]) is not int:
-            raise MissingDistribution("invalid_token_bytes")
         return int(item["bytes"][0])
     tokens = codec.encode(word)
     if len(tokens) != 1 or codec.decode(tokens) != word:
@@ -68,16 +107,7 @@ def _token_id(codec: Codec, item: Json) -> int:
 def prefill(reply: Reply, codec: Codec, k: int) -> Json:
     """One position from a standard completion. Never claim verified decode here."""
     try:
-        logprobs = reply.raw[0]["choices"][0]["logprobs"]
-        if "content" in logprobs:
-            source = logprobs["content"][0]["top_logprobs"]
-        else:
-            top = logprobs["top_logprobs"][0]
-            source = (
-                [{"token": t, "logprob": p} for t, p in top.items()]
-                if isinstance(top, dict)
-                else top
-            )
+        source = alternatives(reply.raw, codec.options.tokenizer)
         return distribution(
             [{"id": _token_id(codec, item), "logprob": item["logprob"]} for item in source],
             k,

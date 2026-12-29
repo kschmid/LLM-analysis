@@ -74,6 +74,7 @@ async def replay(log: Journal, path: Path, effort: str | None) -> tuple[list[Poi
         if (
             has_capacity
             and case.family not in ("capacity", "load")
+            and not (case.family == "functional" and not confirmed and log.fixed_allowed())
             and (
                 "non_monotonic" in uncertainties
                 or not supported(confirmed, case.parallelism)
