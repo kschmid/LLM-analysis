@@ -104,7 +104,12 @@ async def replay(log: Journal, path: Path, effort: str | None) -> tuple[list[Poi
     return confirmed, uncertainties
 
 
-def update_profile(folder: Path, attempt_id: str, original: Path, output: Path) -> None:
+def update_profile(
+    folder: Path, attempt_id: str, original: Path, output: Path, *, root: Path | None = None
+) -> None:
+    from ..managed import output_path
+
+    output = output_path(output, root, suffix=None)
     if output.exists() or output.is_symlink():
         raise Invalid("Choose a new profile filename")
     origin = source_attempt(folder, attempt_id)

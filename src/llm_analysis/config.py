@@ -2,7 +2,8 @@
 
 import itertools
 import re
-from pathlib import PurePosixPath
+import unicodedata
+from pathlib import PurePath, PurePosixPath
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
@@ -515,6 +516,11 @@ class Retention(Schema):
     cleanup: Literal["disposable_only"] = "disposable_only"
 
 
+def path_key(path: PurePath) -> PurePosixPath:
+    """Compare managed path components conservatively across host filesystems."""
+    return PurePosixPath(unicodedata.normalize("NFD", str(path).casefold()))
+
+
 class Storage(Versioned):
     scheduler_state: Text = "state"
     archive: Text = "archive"
@@ -535,16 +541,17 @@ class Storage(Versioned):
             self.datasets.store,
         ]:
             path = PurePosixPath(raw)
-            if path.parts and (
-                path.parts[0].startswith(".llm-analysis-")
-                or path.parts[0] in {".llm-worker", ".trials"}
+            key = path_key(path)
+            if key.parts and (
+                key.parts[0].startswith(".llm-analysis-")
+                or key.parts[0] in {".llm-worker", ".trials"}
             ):
                 raise ValueError("reserved scheduler metadata path")
             if path.is_absolute() or ".." in path.parts or raw != str(path) or not path.parts:
                 raise ValueError("storage paths must be relative and normalized")
-            if any(path.is_relative_to(p) or p.is_relative_to(path) for p in seen):
+            if any(key.is_relative_to(p) or p.is_relative_to(key) for p in seen):
                 raise ValueError("storage paths overlap")
-            seen.append(path)
+            seen.append(key)
         return self
 
 

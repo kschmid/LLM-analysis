@@ -127,3 +127,13 @@ An independent reviewer tested the [three historical imports](../tests/test_lega
 The same portable inputs yielded an identical selection checksum on macOS, x86-64 Debian and ARM64 Debian under emulation, with 267 rows, four groups, 264 distinct usable observations and six complete scored sections. An isolated x86-64 guest also read 27 older synthetic runs with 57 items across 12 benchmark names. The installed wheel passed its loopback and offline checks. The upgraded scheduler resumed a paused 0.6.1 plan and verified both grades.
 
 All 1,160 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 79 focused tests. Ruff, mypy, source distribution, installed wheel, all 34 schemas and documentation checks passed.
+
+## Offline visual reports 0.6.3
+
+An independent reviewer tested the [HTML renderer](visualization.md) against the original sealed records. The review found that descriptive comparisons could hide observed values and that partially covered points could mislabel missing observations. The display now distinguishes mixed reasons using the per-metric samples. It preserves top-token differences, residual mass and calibration evidence. Jobs without attempts show planned conditions. Prices are estimates with the recorded sources and currency. The reviewer rechecked partial and empty sets, including 1/3, 0/2 and 2/6 coverage, and absolute and relative cost thresholds.
+
+A case-insensitive filesystem allowed alternate capitalization to bypass the output guard. A shared path check now protects archives, state and caches for initialization, derived JSON, HTML, corpus generation and profile exports. The reviewer independently checked 30 rejected writes through five interfaces and an allowed neighboring directory. All 58 [display](../tests/test_render.py) and [output](../tests/test_managed.py) tests passed in the independent review.
+
+The [offline browser check](../tests/browser_report_check.py) exercised 12 synthetic reports in Chromium on Debian, including older observations, partial results and hostile labels. Each passed at desktop and mobile widths and with scripting disabled. The checks include keyboard access, local evidence links, filters, print controls, layout and network isolation. The installed macOS wheel and both Linux architectures emitted identical HTML bytes for both shipped examples.
+
+All 1,218 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 58 focused tests. Ruff, mypy, source distribution, wheel, example plans, loopback HTTP and documentation checks passed. A paused 0.6.2 plan resumed with both grades verified.

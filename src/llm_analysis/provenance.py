@@ -28,7 +28,7 @@ def runtime() -> Runtime:
     modules = {
         p.relative_to(directory).as_posix(): file_digest(p)
         for p in directory.rglob("*")
-        if p.is_file() and p.suffix in (".py", ".json")
+        if p.is_file() and p.suffix in (".py", ".json", ".css", ".js")
     }
 
     def shipped_file(name: str) -> str | None:

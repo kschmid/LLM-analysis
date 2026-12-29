@@ -2,7 +2,7 @@
 
 LLM Analysis is designed to compare language model deployments across machines, engine versions, quantizations and hosted APIs. A saved measurement should let you reassess a result even after the original endpoint goes offline.
 
-**Version 0.6.2** includes the shared scheduler, filesystem archives, [base measurements](docs/measurements.md) and [offline evaluation](docs/comparison.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. [Manage shared storage](docs/storage.md) to initialize a set of releases or inspect which plans and archives use an artifact. [Run prepared benchmarks](docs/execution.md) with an external Harbor or EvalScope installation on a compatible Linux worker. The scheduler checks native grades against the requests and records per-item results, including [vision and SciCode-Verified grades](docs/execution.md#evalscope-grading) and [LOCA episodes](docs/execution.md#loca-episodes).
+**Version 0.6.3** includes the shared scheduler, filesystem archives, [base measurements](docs/measurements.md) and [offline evaluation](docs/comparison.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. [Manage shared storage](docs/storage.md) to initialize a set of releases or inspect which plans and archives use an artifact. [Run prepared benchmarks](docs/execution.md) with an external Harbor or EvalScope installation on a compatible Linux worker. The scheduler checks native grades against the requests and records per-item results, including [vision and SciCode-Verified grades](docs/execution.md#evalscope-grading) and [LOCA episodes](docs/execution.md#loca-episodes).
 
 ## Run the offline example
 
@@ -90,6 +90,8 @@ llm-analysis resume PLAN_ID
 B trusts the declared endpoint profile without running A. Moving a service to a new hostname or port preserves [measurement identity](architecture/LLM-ANALYSIS.md#measurement-identity-and-reuse). The [example cases](examples/identity.yaml) show how an engine upgrade prevents reuse while both versions remain searchable together.
 
 ## Evaluating archived measurements
+
+Open [interactive offline reports](docs/visualization.md) for a saved evaluation, comparison, benchmark report or query. Try `llm-analysis render examples/evaluation.json --comparison examples/comparison.json --output decision.html`.
 
 Use [offline queries](docs/queries.md) to filter by model, group across engine versions and import historical CSVs. The selection identifies reused evidence and mixed conditions. It keeps official scores attached to complete individual runs.
 

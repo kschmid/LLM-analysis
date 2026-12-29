@@ -1,14 +1,15 @@
 """Initialize a set of independently sealed releases on one worker."""
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from pydantic import Field
 
-from ..config import Name, Schema, Storage, Text, Versioned
+from ..config import Name, Schema, Storage, Text, Versioned, path_key
 from ..files import Conflict, Invalid, load_config
+from ..managed import output_path
 from .models import Locked, Recipe
-from .prepare import initialize, output_path
+from .prepare import initialize
 
 
 class Entry(Schema):
@@ -33,22 +34,22 @@ def initialize_set(
     if only and (set(only) - collection.entries.keys() or len(set(only)) != len(only)):
         raise Invalid("Select distinct entries from the initialization set")
     selected = []
-    destinations: set[Path] = set()
+    destinations: set[PurePosixPath] = set()
     sources = []
     for name, entry in collection.entries.items():
         descriptor = path.parent / entry.recipe
         output = output_path(path.parent / entry.output, root, storage)
-        if output in destinations:
+        key = path_key(output)
+        if key in destinations:
             raise Invalid("Each initialization requires its own regular JSON output")
-        if any(
-            other.is_relative_to(output.resolve()) or output.resolve().is_relative_to(other)
-            for other in destinations
-        ):
+        if any(other.is_relative_to(key) or key.is_relative_to(other) for other in destinations):
             raise Invalid("Overlapping initialization outputs")
-        destinations.add(output.resolve())
+        destinations.add(key)
         recipe = load_config(descriptor, Recipe)
         if recipe.source.directory:
-            sources.append((descriptor.resolve().parent / recipe.source.directory).resolve())
+            sources.append(
+                path_key((descriptor.resolve().parent / recipe.source.directory).resolve())
+            )
         if only and name not in only:
             continue
         if (
@@ -58,7 +59,7 @@ def initialize_set(
             raise Conflict("Changed recipe for " + name + ". Select a new output path")
         selected.append((name, descriptor, output))
     if any(
-        (out.is_relative_to(source) or root.resolve().is_relative_to(source))
+        (out.is_relative_to(source) or path_key(root.resolve()).is_relative_to(source))
         for source in sources
         for out in destinations
     ):

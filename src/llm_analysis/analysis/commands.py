@@ -6,9 +6,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..bench.prepare import output_path
 from ..config import Storage
 from ..files import CoreError, load_config, write_json
+from ..managed import output_path
 from ..protocols import Policy
 from ..storage import storage_at
 from .compare import compare
@@ -36,6 +36,15 @@ def arguments(commands: Any) -> None:
     )
     summary.add_argument("archive", type=Path)
     summary.add_argument("--sources", type=Path, action="append", metavar="ARCHIVE_PARENT")
+    view = commands.add_parser("render", help="write an offline HTML view of a saved analysis")
+    view.add_argument("record", type=Path)
+    view.add_argument(
+        "--comparison", type=Path, help="include the original comparison for a saved evaluation"
+    )
+    view.add_argument(
+        "--output", type=Path, required=True, help="new .html file, never overwritten"
+    )
+    view.add_argument("--json", action="store_true", help="use JSON diagnostics")
     legacy = commands.add_parser(
         "import-legacy", help="read predecessor CSV results as historical evidence"
     )

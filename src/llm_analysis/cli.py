@@ -67,6 +67,12 @@ class Parser(argparse.ArgumentParser):
         if self.prog == "llm-analysis evaluate":
             print(message, file=sys.stderr)
             raise SystemExit(offline.failure("invalid_arguments"))
+        if "--json" in sys.argv[1:] and (
+            self.prog == "llm-analysis render"
+            or (self.prog == "llm-analysis" and "render" in sys.argv[1:])
+        ):
+            print(json.dumps({"error": message, "kind": "InvalidArguments"}), file=sys.stderr)
+            raise SystemExit(2)
         super().error(message)
 
 
@@ -399,7 +405,11 @@ async def run(args: argparse.Namespace) -> int:
     action = args.action
     if action == "evaluate":
         return offline.run_evaluate(args)
-    if action in ("import-legacy", "verify-legacy"):
+    if action == "render":
+        from .render import publish
+
+        _json(publish(args.record, args.output, args.root, args.comparison))
+    elif action in ("import-legacy", "verify-legacy"):
         _json(offline.run_import(args))
     elif action == "query":
         _json(offline.run_query(args))
@@ -476,9 +486,15 @@ async def run(args: argparse.Namespace) -> int:
         archive = Archive(args.root, storage)
         print(f"{archive.rebuild()} rows in {archive.catalog}")
     elif action == "corpus":
-        print(preserve(generate(load_config(args.profile, MeasurementProfile)), args.store))
+        print(
+            preserve(
+                generate(load_config(args.profile, MeasurementProfile)),
+                args.store,
+                export_root=args.root,
+            )
+        )
     elif action == "update-profile":
-        update_profile(args.archive, args.attempt, args.profile, args.output)
+        update_profile(args.archive, args.attempt, args.profile, args.output, root=args.root)
         print(f"Wrote {args.output}")
     elif action == "serve-worker":
         from .remote.agent import Agent

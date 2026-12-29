@@ -74,3 +74,7 @@ The first-party predecessor's `Dockerfile.loca-reference`, `loca_protocol.py`, `
 ### Benchmark reports
 
 The [offline aggregation code](src/llm_analysis/analysis/aggregate.py) follows the metric identities and scoring units exposed by the installed frameworks. The references for [Harbor 0.31.0](https://github.com/harbor-framework/harbor/tree/v0.31.0/src/harbor) are `models/metric/config.py` and `metrics/{base,mean,sum,min,max}.py`. For [EvalScope 1.16.0](https://github.com/modelscope/evalscope/tree/v1.16.0/evalscope) they are `report/report.py` and the adapters under `benchmarks/{scicode,scicode_verified,loca_bench_256k,measure_bench}`. The project keeps the providers' own reported scores and implements the offline checks separately. The Student interval uses an independent implementation of the trigonometric integral for the t distribution.
+
+### HTML report checks
+
+The [optional browser check](tests/browser_report_check.py) uses [Playwright for Python](https://github.com/microsoft/playwright-python) and a separately installed Chromium browser to exercise the generated reports. The renderer ships its own markup, styles and script. The reports have no browser library dependency.

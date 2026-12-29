@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..artifacts import DatasetCache
-from ..config import Storage
+from ..config import Storage, path_key
 from ..files import (
     Conflict,
     IntegrityError,
@@ -20,6 +20,7 @@ from ..files import (
     mkdir,
     write_json,
 )
+from ..managed import output_path
 from ..protocols import Artifacts, DatasetRef, Suite
 from . import evalscope, harbor
 from .host import packages
@@ -175,62 +176,6 @@ def check_native(
             raise IntegrityError("Effective native protocol, defaults or task selection changed")
 
 
-def output_path(path: Path, root: Path, storage: Storage) -> Path:
-    """A user-supplied lock destination must never alter another managed object."""
-    from ..storage import storage_at
-
-    if path.suffix != ".json" or path.is_symlink() or (path.exists() and not path.is_file()):
-        raise Invalid("Choose a regular .json manifest path")
-    target = path.resolve()
-    root = root.resolve()
-    local(root, storage.datasets.store)
-    for name in (".llm-analysis-storage.json", ".llm-analysis-init.lock", ".llm-analysis-locks"):
-        local(root, name)
-    for folder in (root, *root.parents):
-        if (folder / "manifest.json").is_file() and (folder / "plan.yaml").is_file():
-            raise Invalid("Keep the initialization root outside saved archives")
-        if folder != root and (folder / ".llm-analysis-storage.json").exists():
-            bound = storage_at(folder)
-            if bound and any(
-                root.is_relative_to(folder / name)
-                for name in (
-                    bound.archive,
-                    bound.scheduler_state,
-                    bound.datasets.store,
-                    ".llm-worker",
-                    ".trials",
-                )
-            ):
-                raise Invalid("Nested initialization inside managed storage")
-    layouts = {root: storage}
-    for parent in target.parents:
-        if (parent / "manifest.json").is_file() and (parent / "plan.yaml").is_file():
-            raise Invalid("Keep initialization files outside saved archives")
-        if (parent / ".llm-analysis-storage.json").exists():
-            bound = storage_at(parent)
-            if bound:
-                layouts[parent] = bound
-    for where, layout in layouts.items():
-        paths = [
-            layout.archive,
-            layout.scheduler_state,
-            layout.datasets.store,
-            layout.catalog,
-            ".llm-worker",
-            ".trials",
-        ]
-        if (
-            target.is_relative_to(where)
-            and (target == where or target.relative_to(where).parts[0].startswith(".llm-analysis-"))
-        ) or any(
-            target.is_relative_to((where / folder).resolve())
-            or (where / folder).resolve().is_relative_to(target)
-            for folder in paths
-        ):
-            raise Invalid("Keep initialization outputs outside managed state, archives and caches")
-    return target
-
-
 def remember(root: Path, locked: Locked) -> None:
     """Retain a local copy of each verified lock, independent of recipe locations."""
     registry = root / ".llm-analysis-locks"
@@ -264,7 +209,9 @@ def initialize(
     cache = DatasetCache(root / storage.datasets.store)
     if recipe.source.directory:
         source = (parent / recipe.source.directory).resolve()
-        if output.resolve().is_relative_to(source) or root.resolve().is_relative_to(source):
+        if path_key(output).is_relative_to(path_key(source)) or path_key(
+            root.resolve()
+        ).is_relative_to(path_key(source)):
             raise Invalid("Keep the cache and manifest outside the dataset source")
     from ..storage import bind_storage, storage_at
 

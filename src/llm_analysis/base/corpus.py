@@ -63,11 +63,15 @@ def generate(profile: MeasurementProfile) -> Corpus:
     return corpus
 
 
-def preserve(corpus: Corpus, store: Path) -> Path:
+def preserve(corpus: Corpus, store: Path, *, export_root: Path | None = None) -> Path:
     """A content-addressed document set shared across endpoints and installations."""
     contents = corpus.model_dump()
     key = digest(contents)
     path = store / key[:2] / (key + ".json")
+    if export_root is not None:
+        from ..managed import output_path
+
+        path = output_path(path, export_root)
     if not path.exists():
         with contextlib.suppress(FileExistsError):
             write_json(path, contents, replace=False)
