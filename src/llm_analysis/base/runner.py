@@ -7,7 +7,7 @@ import httpx
 
 from ..config import Interface, Point
 from ..execution import Outcome, Work
-from ..files import Invalid, digest, file_digest, read_json, write_json
+from ..files import IntegrityError, Invalid, digest, file_digest, read_json, write_json
 from ..outcomes import commit_outcome
 from ..protocols import Result
 from ..transport import Connection
@@ -43,7 +43,10 @@ class BaseRunner:
             or work.job.task != cfg.id
         ):
             raise Invalid("No matching measurement profile")
-        codec = Codec(work.profile.interface or Interface())
+        try:
+            codec = Codec(work.profile.interface or Interface())
+        except (IntegrityError, OSError):
+            raise Invalid("The tokenizer is unavailable or changed since admission") from None
         origin = self.workspace.replay
         source = source_attempt(Path(origin.archive), origin.attempt_id) if origin else None
         origin_sha = file_digest(source / "index.json") if source else None

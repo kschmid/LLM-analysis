@@ -41,7 +41,7 @@ The [package metadata](pyproject.toml) declares supported versions. The [lock fi
 | [idna](https://github.com/kjd/idna) | 3.22 | BSD-3-Clause | Domain encoding |
 | [Tokenizers](https://github.com/huggingface/tokenizers) | 0.23.3 | Apache-2.0 | Optional offline tokenizer JSON support |
 
-The optional tokenizer distribution brings its own dependencies as recorded in `uv.lock`. Tokenizer files remain user-supplied. Loading a local file does not use a model hub.
+Tomli-W and dockerfile-parse are optional worker dependencies. The optional tokenizer distribution brings its own dependencies as recorded in `uv.lock`. Tokenizer files remain user-supplied. Loading a local file does not use a model hub.
 
 ## Base capabilities
 

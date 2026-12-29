@@ -20,40 +20,16 @@ from ..files import (
     mkdir,
     write_json,
 )
-from ..managed import output_path
-from ..protocols import Artifacts, DatasetRef, Suite
+from ..managed import check_directory, output_path
+from ..protocols import DatasetRef
 from . import evalscope, harbor
-from .host import packages
+from .bindings import prepared as prepared
+from .bindings import suite as suite
+from .dependencies import require_adapter
+from .host import isolated, packages
 from .images import Images, restore, verify_image, versions
-from .models import Binding, Locked, Manifest, Recipe
+from .models import Locked, Manifest, Recipe
 from .snapshots import download, entries, pack, unpack
-
-
-def prepared(root: Path, binding: Binding) -> tuple[Locked, Path | None]:
-    return load_config(root / binding.lock, Locked), (
-        root / binding.venv
-    ).resolve() if binding.venv else None
-
-
-def suite(locked: Locked) -> Suite:
-    m = locked.manifest
-    bm = m.recipe.definition
-    tasks = []
-    for unit in m.units.values():
-        # Include the lock in the task identity so a library, scorer, source or option change
-        # can never inherit a valid grade from a different installation.
-        tasks.append(
-            unit.task.model_copy(update={"checksum": digest([locked.sha256, unit.task.checksum])})
-        )
-    return Suite(
-        benchmark=bm.benchmark,
-        revision=bm.revision,
-        harness=bm.provider,
-        harness_version=m.packages.versions[bm.provider],
-        scorer=bm.protocol,
-        tasks=tasks,
-        artifacts=Artifacts(datasets=[m.dataset], images=m.refs()),
-    )
 
 
 def summary(
@@ -191,6 +167,29 @@ def remember(root: Path, locked: Locked) -> None:
     write_json(record, locked.model_dump(), replace=False)
 
 
+def _cache_destination(root: Path, storage: Storage, ref: DatasetRef) -> None:
+    path = local(root.resolve(), storage.datasets.store, ref.sha256[:2], ref.sha256)
+    # A missing snapshot must be publishable even during repair. A healthy one can
+    # be inspected from a read-only mount. Check the actual hash directory.
+    check_directory(path.parent, write=not path.is_file())
+    if path.exists() and not path.is_file():
+        raise Invalid("Dataset destination must be a regular file")
+
+
+def preflight(
+    root: Path, storage: Storage, output: Path, venv: Path, recipe: Recipe, *, apply: bool
+) -> None:
+    require_adapter(recipe)
+    isolated(venv)
+    new = not output.exists()
+    check_directory(output.parent, write=new)
+    check_directory(root, write=apply or new)
+    check_directory(root / storage.datasets.store, write=new)
+    if not new:
+        _cache_destination(root, storage, load_config(output, Locked).manifest.dataset)
+    check_directory(root / ".llm-analysis-locks", write=apply or new)
+
+
 def initialize(
     path: Path,
     output: Path,
@@ -206,6 +205,7 @@ def initialize(
     recipe = load_config(path, Recipe)
     parent = path.resolve().parent
     venv = (parent / recipe.venv).resolve()
+    preflight(root, storage, output, venv, recipe, apply=apply)
     cache = DatasetCache(root / storage.datasets.store)
     if recipe.source.directory:
         source = (parent / recipe.source.directory).resolve()
@@ -244,7 +244,9 @@ def initialize(
             # Cache and staging can be separate filesystems. Check the actual
             # destination again after any build or download.
             if ref:
-                local(root.resolve(), storage.datasets.store, ref.sha256[:2], ref.sha256)
+                _cache_destination(root, storage, ref)
+                if cache.location(ref).exists() and not cache.available(ref):
+                    raise IntegrityError("Corrupt existing dataset snapshot")
             required = 0 if ref and cache.available(ref) else size
             target = cache.location(ref).parent if ref else cache.path
             usable = available(target if target.exists() else cache.path, headroom)

@@ -1,5 +1,6 @@
 """Guard user-selected export destinations across installations and filesystems."""
 
+import os
 from pathlib import Path
 
 from .config import Storage, path_key
@@ -40,6 +41,26 @@ def _parents(path: Path) -> dict[Path, Storage]:
         if bound := storage_at(parent):
             roots[parent] = bound
     return roots
+
+
+def check_directory(path: Path, *, write: bool = True) -> None:
+    # Validate the nearest existing parent without creating a directory in a preview.
+    for folder in (path, *path.parents):
+        try:
+            folder.stat()
+        except FileNotFoundError:
+            if folder.is_symlink():
+                raise Invalid("Unresolved directory link") from None
+            continue
+        except (NotADirectoryError, PermissionError):
+            raise Invalid("Cannot access the destination directory") from None
+        access = os.X_OK | (os.W_OK if write else 0)
+        if not folder.is_dir() or not os.access(folder, access):
+            raise Invalid(
+                "Choose an accessible destination directory with the required permissions"
+            )
+        return
+    raise Invalid("No accessible parent directory")
 
 
 def output_path(

@@ -2,12 +2,12 @@
 
 import platform
 import subprocess
-from importlib.util import find_spec
+from functools import lru_cache
 from pathlib import Path
 
 from ..base.settings import BASE
 from ..config import EndpointProfile, Worker
-from ..files import Invalid, digest, file_digest
+from ..files import IntegrityError, Invalid, digest, file_digest
 from ..installation import Workspace
 from ..planning import Job, Resolved
 from ..provenance import runtime
@@ -68,18 +68,50 @@ def verify_host(worker: Worker) -> None:
             raise Invalid("Unconfirmed worker CPU instruction set")
 
 
-def client_error(profile: EndpointProfile, *, tokenizer: bool = True) -> str | None:
+@lru_cache(maxsize=32)
+def _load_tokenizer(filename: str, checksum: str) -> None:
+    from ..base.corpus import Codec
+    from ..config import Interface
+
+    # Cache only successful validation and never retain the model or credentials.
+    Codec(Interface(tokenizer="tokenizers", tokenizer_file=filename, tokenizer_sha256=checksum))
+
+
+@lru_cache(maxsize=32)
+def _sample_digest(path: Path, identity: tuple[int, ...]) -> str:
+    """Avoid rereading a large vocabulary on every one-second monitoring tick."""
+    return file_digest(path)
+
+
+def client_error(
+    profile: EndpointProfile, *, tokenizer: bool = True, sample: bool = False
+) -> str | None:
     try:
         authorization(profile)
     except Invalid:
         return "missing_endpoint_credentials"
     interface = profile.interface
     if tokenizer and interface and interface.tokenizer_file:
-        if find_spec("tokenizers") is None:
-            return "missing_tokenizers_package"
+        from ..base.corpus import TokenizerUnavailable
+
         try:
-            if file_digest(Path(interface.tokenizer_file)) != interface.tokenizer_sha256:
+            path = Path(interface.tokenizer_file)
+            if sample:
+                s = path.stat()
+                checksum = _sample_digest(
+                    path, (s.st_dev, s.st_ino, s.st_size, s.st_ctime_ns, s.st_mtime_ns)
+                )
+            else:
+                checksum = file_digest(path)
+            if checksum != interface.tokenizer_sha256:
                 return "tokenizer_checksum_mismatch"
+            _load_tokenizer(interface.tokenizer_file, checksum)
+        except TokenizerUnavailable:
+            return "missing_tokenizers_package"
+        except IntegrityError:
+            return "tokenizer_checksum_mismatch"
+        except Invalid:
+            return "invalid_tokenizer"
         except OSError:
             return "missing_tokenizer_file"
     return None
@@ -97,13 +129,17 @@ def suite_key(workspace: Workspace, benchmark: str) -> str:
     )
 
 
-def describe(workspace: Workspace, worker: Worker, instance: str, owner: str | None) -> AgentInfo:
+def unavailable(workspace: Workspace) -> dict[str, str]:
     failures = {}
     if not workspace.fixtures:
         for name, profile in workspace.endpoints.items():
-            error = client_error(profile, tokenizer=BASE in workspace.definitions)
+            error = client_error(profile, tokenizer=BASE in workspace.definitions, sample=True)
             if error:
                 failures[name] = error
+    return failures
+
+
+def describe(workspace: Workspace, worker: Worker, instance: str, owner: str | None) -> AgentInfo:
     return AgentInfo(
         instance=instance,
         worker=worker,
@@ -113,7 +149,7 @@ def describe(workspace: Workspace, worker: Worker, instance: str, owner: str | N
         endpoints={k: digest(v.identity()) for k, v in workspace.endpoints.items()},
         suites={k: suite_key(workspace, k) for k in workspace.definitions},
         fixture=workspace.fixtures is not None,
-        unavailable=failures,
+        unavailable=unavailable(workspace),
     )
 
 

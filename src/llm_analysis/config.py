@@ -103,6 +103,23 @@ class Point(Schema):
     context: Positive
 
 
+def supported(points: list[Point], streams: int) -> int:
+    return max((p.context for p in points if p.parallelism >= streams), default=0)
+
+
+def boundaries(declared: list[Point], restrictions: list[Point]) -> list[Point]:
+    """Intersect the two staircases, without inventing performance measurements."""
+    if not restrictions:
+        return sorted(declared, key=lambda p: p.parallelism)
+    counts = {p.parallelism for p in declared + restrictions}
+    result = []
+    for p in sorted(counts):
+        context = min(supported(declared, p), supported(restrictions, p))
+        if context:
+            result.append(Point(parallelism=p, context=context))
+    return result
+
+
 class Deployment(Schema):
     model_revision: Text
     engine: Text
@@ -233,8 +250,6 @@ class EndpointProfile(Versioned):
         )
 
     def points(self) -> list[Point]:
-        from .base.settings import boundaries
-
         return boundaries(self.operating_points, self.operator_limits)
 
     def identity(self) -> dict:

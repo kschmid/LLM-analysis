@@ -2,7 +2,7 @@
 
 import platform
 from functools import cache
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from . import __version__
@@ -38,11 +38,17 @@ def runtime() -> Runtime:
                 return file_digest(path)
         return None
 
-    from importlib.util import find_spec
-
-    packages = ["pydantic", "PyYAML", "psutil", "httpx", "tomli-w", "h11", "dockerfile-parse"]
-    if find_spec("tokenizers"):
-        packages.append("tokenizers")
+    packages = {name: version(name) for name in ("pydantic", "PyYAML", "psutil", "httpx", "h11")}
+    # Inventory the installed distributions without importing optional worker code.
+    for name in ("tokenizers", "tomli-w", "dockerfile-parse"):
+        try:
+            release = version(name)
+            packages[name] = release if isinstance(release, str) and release.strip() else "unknown"
+        except PackageNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            # A damaged optional distribution must not break another worker role.
+            packages[name] = "unknown"
     return Runtime(
         core=__version__,
         source_sha256=digest(modules),
@@ -51,5 +57,5 @@ def runtime() -> Runtime:
         python=platform.python_version(),
         system=platform.system(),
         architecture=platform.machine(),
-        dependencies={name: version(name) for name in packages},
+        dependencies=packages,
     )

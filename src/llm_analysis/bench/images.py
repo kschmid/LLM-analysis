@@ -7,10 +7,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from dockerfile_parse import DockerfileParser  # type: ignore[import-untyped]
-from dockerfile_parse.parser import image_from  # type: ignore[import-untyped]
-
 from ..files import IntegrityError, Invalid, digest, loads, read_json
+from .dependencies import dockerfile_tools
 from .host import command, environment, probe, python
 from .models import Image, Platform
 from .snapshots import tree
@@ -120,6 +118,7 @@ def restore(item: Image) -> bool:
 
 
 def parents(path: Path, args: dict[str, str], platform: Platform | None = None) -> list[str]:
+    DockerfileParser, image_from = dockerfile_tools()
     syntax = []
     for line in path.read_text().splitlines():
         # A custom frontend is itself a build image, even for a scratch stage.

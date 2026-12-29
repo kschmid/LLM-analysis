@@ -2,6 +2,10 @@
 
 Initialize each benchmark on a compatible Linux worker. Start with a separate Python environment for each external application. Keep the application, dataset and recipe outside the LLM Analysis checkout or in its ignored `local/` directory. The trusted worker needs `unshare -Urn` and `ip`. Containers use a dedicated local Docker Engine with systemd on cgroup v2, Compose v2 and Buildx. See the [host policy](../architecture/B-ESTABLISHED-BENCHMARKING.md#enforcing-a-no-swap-policy-for-benchmark-containers). Initialization never changes the daemon, kernel or systemd configuration.
 
+Choose the [worker extras](../README.md#install) in the LLM Analysis environment. Harbor needs the Dockerfile parser and TOML writer. EvalScope's SciCode-Verified and LOCA environments need the Dockerfile parser. The host-only EvalScope example below needs neither. Both `init` and `init-set` check the selected local helpers before writing a lock. Existing manifests remain readable on a minimal coordinator. If a worker upgrade drops a required helper, restore the extra and restart the worker to qualify the installation again.
+
+Use one virtual environment per application, outside the scheduler environment. Multiple releases can use the same installation of the same application when its recorded identity matches. Directory aliases referring to a single installation count as one environment. The interpreter executable can be shared. The initialization set checks the selected destination directories and helper packages before writing its first manifest. A valid existing manifest can be inspected on read-only storage. Each entry is committed separately, so a later framework error leaves earlier verified entries available.
+
 ## Synthetic example
 
 The example uses a new question in GPQA format. It exercises the real adapter without accessing a benchmark or model service. These are the versions used in the isolated integration test. The adapter checks capabilities and records the installation. Use `required_version` only where a benchmark mandates an exact release.

@@ -5,7 +5,7 @@ The [standard measurement profile](../examples/base-profile.yaml) is a workload.
 ## First use
 
 ```sh
-uv sync --locked --extra tokenizer
+uv sync --locked --no-dev --extra tokenizer
 source .venv/bin/activate
 llm-analysis schema measurement-profile
 llm-analysis validate installation examples/base-installation.yaml
@@ -13,7 +13,7 @@ llm-analysis --config examples/base-installation.yaml submit examples/base-plan.
 llm-analysis corpus examples/base-profile.yaml --store local/corpora
 ```
 
-These commands stay offline after installation. The synthetic profile uses a fictional server and a one-byte vocabulary. For a real endpoint copy the files to an ignored directory. Adapt the endpoint, worker capacity, measurement settings and limits before applying. Start with `categories: [load, functional]` for a small API check. The endpoint must support the requested modalities. Missing controls and unverified evidence are explicit in the results.
+These commands stay offline after installation. On a shared worker, include any [benchmark extras](../README.md#install) in the same uv sync command. The synthetic profile uses a fictional server and a one-byte vocabulary. For a real endpoint copy the files to an ignored directory. Adapt the endpoint, worker capacity, measurement settings and limits before applying. Start with `categories: [load, functional]` for a small API check. The endpoint must support the requested modalities. Missing controls and unverified evidence are explicit in the results.
 
 ```sh
 mkdir -p local/client

@@ -18,11 +18,8 @@ from .analysis.model import Comparison
 from .analysis.report import BenchmarkReport
 from .analysis.selection import QueryReport
 from .application import application, executor_id
-from .base.corpus import generate, preserve
-from .base.replay import update_profile
 from .base.settings import MeasurementProfile
 from .bench.collection import Collection, initialize_set
-from .bench.prepare import initialize
 from .config import Plan, Resources, Storage
 from .execution import simulated_usage
 from .files import Conflict, CoreError, Invalid, load_config, loads, validate
@@ -430,6 +427,8 @@ async def run(args: argparse.Namespace) -> int:
             load_config(args.path, CONTRACTS[args.kind])
         print(f"Valid {args.kind}")
     elif action in {"init", "init-set"}:
+        from .bench.prepare import initialize
+
         layout = storage_at(args.root)
         options = load_config(args.storage, Storage) if args.storage else (layout or Storage())
         if layout and options != layout:
@@ -486,6 +485,8 @@ async def run(args: argparse.Namespace) -> int:
         archive = Archive(args.root, storage)
         print(f"{archive.rebuild()} rows in {archive.catalog}")
     elif action == "corpus":
+        from .base.corpus import generate, preserve
+
         print(
             preserve(
                 generate(load_config(args.profile, MeasurementProfile)),
@@ -494,6 +495,8 @@ async def run(args: argparse.Namespace) -> int:
             )
         )
     elif action == "update-profile":
+        from .base.replay import update_profile
+
         update_profile(args.archive, args.attempt, args.profile, args.output, root=args.root)
         print(f"Wrote {args.output}")
     elif action == "serve-worker":

@@ -1,6 +1,6 @@
-# Shared core 0.1.2
+# Shared core
 
-This guide covers the working interfaces. The [architecture](../architecture/LLM-ANALYSIS.md) also describes later work. The core runs on a local POSIX filesystem with advisory locking, hard links, atomic rename, directory synchronization and Unix sockets. No model server, database, container daemon or GPU is required for the [example](../README.md#run-the-offline-example).
+This guide covers the working interfaces. The [architecture](../architecture/LLM-ANALYSIS.md) defines the requirements. Choose an [installation](../README.md#install) for each worker. The core runs on a local POSIX filesystem with advisory locking, hard links, atomic rename, directory synchronization and Unix sockets. No model server, database, container daemon or GPU is required for the [example](../README.md#run-the-offline-example).
 
 ## Configuration
 
@@ -121,14 +121,30 @@ Each `archive/PLAN_ID` includes the resolved plan, system and environment record
 
 Reuse matches the declared deployment, protocol, inputs, settings and repetition. Missing deployment identity disables reuse. Hostnames, ports, addresses and credentials do not enter the key. A reused row points to the original run, job and attempt. Transfer the source run too when access to the underlying native evidence is needed. The global CSV includes the original attempts once. Rebuild it with `catalog` from verified run directories after transfer. Containers and dataset bytes are never embedded in the archive by the core.
 
+## Combined deployments
+
+A single installation can specify both `measurements` and `prepared`. Use separate plans for A and B. Give each endpoint a distinct ID. Plans on different endpoints can share worker resources and run concurrently. Submitting a second plan to an occupied endpoint returns a conflict. The installed base runner is loaded when a measurement profile is configured. A B-only worker needs neither a tokenizer file nor a prior capacity check. The fixture runner is reserved for standalone offline examples.
+
+For a combined Linux deployment, start with the [prepared example](execution.md#connect-a-deployment). Add a private measurement profile and an additional endpoint declaration. The following illustrates a local installation. Supply the actual endpoint details and use the same storage root as initialization.
+
+```yaml
+inventory: workers.yaml
+endpoints: [profile.yaml, base-endpoint.yaml]
+measurements: base-profile.yaml
+prepared:
+  - {lock: choice.json, venv: evalscope}
+```
+
+An A profile using a local tokenizer requires the declared file, matching checksum and a loadable vocabulary on its executing worker. A missing optional worker package blocks only the jobs needing it. Use `status --json` for readiness details. Worker reports refresh when a tokenizer changes or disappears. The worker verifies the content again before running a probe. Restore the original bytes to clear a mismatch. Static configuration validation can run on a coordinator with no worker extras. The applied inputs remain the verified, versioned manifests.
+
 ## Development
 
 ```sh
-uv sync --locked
-uv run --locked ruff check src tests
-uv run --locked ruff format --check src tests
-uv run --locked mypy
-uv run --locked pytest -q
+uv sync --locked --extra tokenizer
+uv run --locked --extra tokenizer ruff check src tests
+uv run --locked --extra tokenizer ruff format --check src tests
+uv run --locked --extra tokenizer mypy
+uv run --locked --extra tokenizer pytest -q
 ```
 
 The tests use temporary roots, local subprocesses and Unix sockets. They require no live credentials or endpoints. The suite covers conflicting submissions, reservations, immediate and graceful controls, process death, late reports, archive publication failures, damaged artifacts and offline reuse. The [implementation reviews](reviews.md) summarize additional isolated Linux harness and resource tests.

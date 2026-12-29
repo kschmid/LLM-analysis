@@ -6,10 +6,9 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-import tomli_w
-
 from ..config import Component, Limits
 from ..files import Invalid, digest, loads, read_config, write_json
+from .dependencies import task_writer
 from .host import command
 from .images import ENGINE, Images
 from .models import Manifest, Unit, check_options, checked_path
@@ -234,7 +233,8 @@ def prepared_copy(root: Path, unit: Unit, manifest: Manifest) -> dict[str, Any]:
                 spec.pop("build", None)
                 spec.update(image=aliases[service], pull_policy="never")
             write_json(compose, doc)
-    path.write_text(tomli_w.dumps(before))
+    dumps = task_writer()
+    path.write_text(dumps(before))
     if tomllib.loads(path.read_text()) != before:
         raise Invalid("TOML round trip changed the task")
     return {"original": original, "bound": digest(before), "images": unit.images}

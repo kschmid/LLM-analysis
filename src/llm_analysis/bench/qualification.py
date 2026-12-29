@@ -10,11 +10,13 @@ from ..files import CoreError, Invalid
 from ..installation import Workspace
 from ..resources import Sample, zero
 from . import host, images, ownership, prepare
+from .dependencies import require_adapter
 from .models import Locked
 
 
 def check_software(locked: Locked, venv: Path, stage: Path) -> None:
     m = locked.manifest
+    require_adapter(m.recipe)
     if host.packages(venv, m.recipe, stage) != m.packages:
         raise Invalid("The installed application or its dependencies changed")
     if m.images:
@@ -57,11 +59,27 @@ class Qualification:
         return total(self.measured.values()) if self.measured else zero()
 
     def verify(self) -> None:
+        providers: dict[tuple[int, int] | Path, set[str]] = {}
+        for locked, venv in self.workspace.prepared.values():
+            if venv:
+                try:
+                    environment = host.environment_key(venv)
+                except OSError:
+                    continue
+                providers.setdefault(environment, set()).add(
+                    locked.manifest.recipe.definition.provider
+                )
         for name, (locked, venv) in self.workspace.prepared.items():
             m = locked.manifest
             try:
                 if venv is None:
                     raise Invalid("External application runs on a separate worker")
+                host.isolated(venv)
+                if providers.get(host.environment_key(venv)) != {m.recipe.definition.provider}:
+                    raise Invalid(
+                        "Use a separate virtual environment for each external application"
+                    )
+                require_adapter(m.recipe)
                 if not self.datasets.available(m.dataset):
                     raise Invalid("Dataset must be restored by initialization")
                 with tempfile.TemporaryDirectory(prefix="llm-verify-") as directory:

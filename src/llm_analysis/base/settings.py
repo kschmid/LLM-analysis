@@ -4,7 +4,9 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, model_validator
 
-from ..config import Count, Name, Point, Positive, Schema, Versioned
+from ..config import Count, Name, Positive, Schema, Versioned
+from ..config import boundaries as boundaries
+from ..config import supported as supported
 
 BASE = "base-analysis"
 VERSION = "1"
@@ -116,20 +118,3 @@ def positions(limit: int, start: int = 2048, offsets: tuple[int, ...] = (-1, 0, 
     return sorted(
         {n + offset for n in grid(limit, start) for offset in offsets if 1 <= n + offset <= limit}
     )
-
-
-def supported(points: list[Point], streams: int) -> int:
-    return max((p.context for p in points if p.parallelism >= streams), default=0)
-
-
-def boundaries(declared: list[Point], restrictions: list[Point]) -> list[Point]:
-    """Intersect the two staircases, without inventing performance measurements."""
-    if not restrictions:
-        return sorted(declared, key=lambda p: p.parallelism)
-    counts = {p.parallelism for p in declared + restrictions}
-    result = []
-    for p in sorted(counts):
-        context = min(supported(declared, p), supported(restrictions, p))
-        if context:
-            result.append(Point(parallelism=p, context=context))
-    return result

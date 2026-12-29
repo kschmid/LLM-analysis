@@ -9,7 +9,6 @@ from ..config import Name, Schema, Storage, Text, Versioned, path_key
 from ..files import Conflict, Invalid, load_config
 from ..managed import output_path
 from .models import Locked, Recipe
-from .prepare import initialize
 
 
 class Entry(Schema):
@@ -30,12 +29,16 @@ def initialize_set(
     apply: bool = False,
     headroom: float = 10,
 ) -> dict[str, Any]:
+    from .host import environment_key
+    from .prepare import initialize, preflight
+
     collection = load_config(path, Collection)
     if only and (set(only) - collection.entries.keys() or len(set(only)) != len(only)):
         raise Invalid("Select distinct entries from the initialization set")
     selected = []
     destinations: set[PurePosixPath] = set()
     sources = []
+    providers: dict[tuple[int, int] | Path, str] = {}
     for name, entry in collection.entries.items():
         descriptor = path.parent / entry.recipe
         output = output_path(path.parent / entry.output, root, storage)
@@ -57,6 +60,11 @@ def initialize_set(
             and load_config(output, Locked).manifest.recipe.identity() != recipe.identity()
         ):
             raise Conflict("Changed recipe for " + name + ". Select a new output path")
+        venv = (descriptor.resolve().parent / recipe.venv).resolve()
+        preflight(root, storage, output, venv, recipe, apply=apply)
+        provider = recipe.definition.provider
+        if providers.setdefault(environment_key(venv), provider) != provider:
+            raise Invalid("Use a separate virtual environment for each external application")
         selected.append((name, descriptor, output))
     if any(
         (out.is_relative_to(source) or path_key(root.resolve()).is_relative_to(source))

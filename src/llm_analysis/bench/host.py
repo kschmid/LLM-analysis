@@ -5,6 +5,7 @@ import platform
 import shutil
 import stat
 import subprocess
+import sys
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -30,7 +31,7 @@ for package in md.distributions():
     if name in versions or (direct and json.loads(direct).get("dir_info",{}).get("editable")):
         raise ValueError("editable or duplicate package")
     versions[name]=package.version
-print(json.dumps(dict(python=platform.python_version(),sites=sites,versions=versions)))
+print(json.dumps(dict(python=platform.python_version(),sites=sites,versions=versions,prefix=sys.prefix)))
 """
 
 
@@ -127,7 +128,24 @@ def _raise(error: OSError) -> None:
     raise error
 
 
+def isolated(venv: Path) -> None:
+    if venv.resolve() == Path(sys.prefix).resolve() or (
+        venv.exists() and venv.samefile(sys.prefix)
+    ):
+        raise Invalid("Use an application environment separate from LLM Analysis")
+
+
+def environment_key(venv: Path) -> tuple[int, int] | Path:
+    """Compare venv directories, since their Python executables can share an inode."""
+    try:
+        info = venv.stat()
+    except FileNotFoundError:
+        return venv.resolve()
+    return info.st_dev, info.st_ino
+
+
 def python(venv: Path) -> list[str]:
+    isolated(venv)
     path = venv / "bin" / "python"
     if not (venv / "pyvenv.cfg").is_file() or not path.is_file():
         raise Invalid("Install the external application into its own Python virtual environment")
@@ -142,6 +160,8 @@ def packages(venv: Path, recipe: Recipe, cwd: Path) -> Packages:
     interpreter = python(venv)
     env = environment(venv, cwd)
     data = loads(command(["unshare", "-Urn", "--", *interpreter, "-c", _METADATA], cwd, env=env))
+    if not Path(data.pop("prefix")).samefile(venv):
+        raise Invalid("The application interpreter uses a different virtual environment")
     sites = [Path(site).resolve() for site in data.pop("sites")]
     if not sites or any(
         not site.is_relative_to(venv.resolve()) or not site.is_dir() for site in sites

@@ -10,7 +10,7 @@ from typing import Any, Literal
 from pydantic import Field
 
 from ..config import Count, Interface, Name, Text, Versioned
-from ..files import IntegrityError, Invalid, canonical, digest, file_digest, read_json, write_json
+from ..files import IntegrityError, Invalid, canonical, digest, read_json, write_json
 from .settings import Kind, MeasurementProfile, Retrieval
 
 
@@ -84,6 +84,10 @@ class InsufficientSpace(Exception):
     """The requested workload cannot be represented within the exact input length."""
 
 
+class TokenizerUnavailable(Invalid):
+    """The selected tokenizer implementation is missing or unusable."""
+
+
 class Codec:
     """No network resolution and no character-to-token approximation."""
 
@@ -94,15 +98,33 @@ class Codec:
             from importlib import import_module
 
             path = Path(options.tokenizer_file or "")
-            if file_digest(path) != options.tokenizer_sha256:
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != options.tokenizer_sha256:
                 raise IntegrityError("Local tokenizer differs from the declared file")
             try:
-                tokenizer = import_module("tokenizers").Tokenizer
-            except ImportError:
-                raise Invalid("Install llm-analysis[tokenizer] for a tokenizer JSON file") from None
-            self.backend = tokenizer.from_file(str(path))
-            self.backend.no_padding()
-            self.backend.no_truncation()
+                load = import_module("tokenizers").Tokenizer.from_buffer
+                if not callable(load):
+                    raise ImportError
+            except Exception:
+                # A partially installed optional extension must not disable unrelated jobs.
+                raise TokenizerUnavailable(
+                    "Install llm-analysis[tokenizer] for a tokenizer JSON file"
+                ) from None
+            try:
+                # Use exactly the bytes whose digest was verified, including on a changing disk.
+                self.backend = load(data)
+                self.backend.no_padding()
+                self.backend.no_truncation()
+                probe = self.encode("The river survey ends at a low wooden landing. 42")
+                if (
+                    not probe
+                    or not all(self.valid_token(t) for t in probe)
+                    or not self.decode(probe)
+                ):
+                    raise ValueError
+            except Exception:
+                # The native parser can raise a plain Exception containing local input.
+                raise Invalid("The supplied tokenizer JSON could not be loaded") from None
 
     @property
     def available(self) -> bool:
@@ -111,14 +133,22 @@ class Codec:
     def valid_token(self, token: int) -> bool:
         if type(token) is not int or token < 0 or token > 0xFFFFFFFF:
             return False
-        return token < 256 if self.backend is None else self.backend.id_to_token(token) is not None
+        if self.backend is None:
+            return token < 256
+        try:
+            return self.backend.id_to_token(token) is not None
+        except Exception:
+            raise Invalid("Cannot verify IDs with the selected tokenizer") from None
 
     def encode(self, text: str) -> list[int]:
         if not self.available:
             raise InsufficientSpace("exact_tokenizer_unavailable")
         if self.backend is None:
             return list(text.encode("utf-8"))
-        return self.backend.encode(text, add_special_tokens=False).ids
+        try:
+            return self.backend.encode(text, add_special_tokens=False).ids
+        except Exception:
+            raise Invalid("The selected tokenizer failed to encode the input") from None
 
     def decode(self, tokens: list[int]) -> str:
         if self.backend is None:
@@ -126,7 +156,10 @@ class Codec:
                 return bytes(tokens).decode("utf-8")
             except UnicodeError:
                 raise InsufficientSpace("split_unicode_character") from None
-        return self.backend.decode(tokens, skip_special_tokens=False)
+        try:
+            return self.backend.decode(tokens, skip_special_tokens=False)
+        except Exception:
+            raise Invalid("The selected tokenizer failed to decode the input") from None
 
     def wire(self, tokens: list[int]) -> dict[str, Any]:
         if self.options.input_mode == "completion_ids":

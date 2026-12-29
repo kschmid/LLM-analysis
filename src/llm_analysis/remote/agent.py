@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from ..application import Execution
+from ..base.settings import BASE
 from ..config import Name, Plan, Selection, Versioned
 from ..execution import Outcome, Work, execute
 from ..files import (
@@ -38,7 +39,7 @@ from ..resources import Binding, Sample, expired, incompatible, verified_claim, 
 from ..service import address
 from ..state import ExecutionTime, StateStore, checked
 from ..storage import bind_storage, volumes, worker_storage
-from .checks import describe, difference, verify_host
+from .checks import client_error, describe, difference, unavailable, verify_host
 from .protocol import MAX_LINE, Dispatch, Marker, Progress, Request, State, Ticket, ticket
 from .transfer import Bundle, publish
 
@@ -159,7 +160,9 @@ class Agent:
     def refresh(self) -> None:
         self.sample_time = time.monotonic()
         self.usage = self.executor.usage(self.worker)
-        self.usage.agent = self.info.model_copy(update={"owner": self.registration.owner})
+        self.usage.agent = self.info.model_copy(
+            update={"owner": self.registration.owner, "unavailable": unavailable(self.workspace)}
+        )
         if self.draining or self.recovering:
             self.usage.connection_error = "worker_recovering"
             self.usage.stale = True
@@ -237,6 +240,13 @@ class Agent:
         )
         expected = spec.jobs[0]
         protocol = spec.protocols[job.benchmark]
+        if job.benchmark == BASE and self.usage.agent:
+            # The file or credential may have changed since the last sample.
+            error = client_error(self.workspace.profile(launch.endpoint))
+            if error:
+                self.usage.agent.unavailable[launch.endpoint] = error
+                raise Invalid("Unavailable measurement client")
+            self.usage.agent.unavailable.pop(launch.endpoint, None)
         ignore = {"entry", "id", "repetition", "sources"}
         if (
             launch.active.runtime != runtime()

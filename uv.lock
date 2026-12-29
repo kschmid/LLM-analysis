@@ -583,19 +583,28 @@ wheels = [
 
 [[package]]
 name = "llm-analysis"
-version = "0.6.3"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
-    { name = "dockerfile-parse" },
     { name = "h11" },
     { name = "httpx" },
     { name = "psutil" },
     { name = "pydantic" },
     { name = "pyyaml" },
-    { name = "tomli-w" },
 ]
 
 [package.optional-dependencies]
+bench = [
+    { name = "dockerfile-parse" },
+    { name = "tomli-w" },
+]
+evalscope = [
+    { name = "dockerfile-parse" },
+]
+harbor = [
+    { name = "dockerfile-parse" },
+    { name = "tomli-w" },
+]
 tokenizer = [
     { name = "tokenizers" },
 ]
@@ -603,36 +612,43 @@ tokenizer = [
 [package.dev-dependencies]
 dev = [
     { name = "build" },
+    { name = "dockerfile-parse" },
     { name = "jsonschema" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "ruff" },
+    { name = "tomli-w" },
     { name = "types-psutil" },
     { name = "types-pyyaml" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "dockerfile-parse", specifier = ">=2,<3" },
+    { name = "dockerfile-parse", marker = "extra == 'bench'", specifier = ">=2,<3" },
+    { name = "dockerfile-parse", marker = "extra == 'evalscope'", specifier = ">=2,<3" },
+    { name = "dockerfile-parse", marker = "extra == 'harbor'", specifier = ">=2,<3" },
     { name = "h11", specifier = ">=0.16,<1" },
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "psutil", specifier = ">=6,<8" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "tokenizers", marker = "extra == 'tokenizer'", specifier = ">=0.21,<1" },
-    { name = "tomli-w", specifier = ">=1,<2" },
+    { name = "tomli-w", marker = "extra == 'bench'", specifier = ">=1,<2" },
+    { name = "tomli-w", marker = "extra == 'harbor'", specifier = ">=1,<2" },
 ]
-provides-extras = ["tokenizer"]
+provides-extras = ["tokenizer", "evalscope", "harbor", "bench"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "build", specifier = ">=1.2" },
+    { name = "dockerfile-parse", specifier = ">=2,<3" },
     { name = "jsonschema", specifier = ">=4.21" },
     { name = "mypy", specifier = ">=1.15" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-cov", specifier = ">=5" },
     { name = "ruff", specifier = ">=0.12" },
+    { name = "tomli-w", specifier = ">=1,<2" },
     { name = "types-psutil" },
     { name = "types-pyyaml" },
 ]

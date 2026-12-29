@@ -9,8 +9,8 @@ from pydantic import Field, field_validator
 
 from .base.corpus import Corpus, generate
 from .base.settings import BASE, VERSION, MeasurementProfile
+from .bench.bindings import prepared, suite
 from .bench.models import Binding, Locked, Recipe
-from .bench.prepare import prepared, suite
 from .config import (
     Definition,
     EndpointProfile,

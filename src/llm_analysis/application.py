@@ -3,7 +3,6 @@
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .base.runner import BaseRunner
 from .base.settings import BASE
 from .execution import FixtureRunner, Outcome, Usage, Work, local_usage, simulated_usage
 from .files import Invalid
@@ -16,6 +15,7 @@ from .service import LocalService, SchedulerService
 from .state import Active
 
 if TYPE_CHECKING:
+    from .base.runner import BaseRunner
     from .bench.runner import NativeRunner
 
 
@@ -28,29 +28,41 @@ class Execution:
         self.workspace = workspace
         self.root = root
         self.fixture = FixtureRunner(workspace.fixtures) if workspace.fixtures else None
-        self.base = BaseRunner(workspace, root)
+        self.base: BaseRunner | None = None
+        local = bool(workspace.workers.keys() - workspace.remotes.keys())
+        if local and workspace.measurements:
+            from .base import runner as base_runner
+
+            self.base = base_runner.BaseRunner(workspace, root)
         self.native: NativeRunner | None = None
         self.usage: Usage = simulated_usage if self.fixture else local_usage(root)
         if not self.fixture and set(workspace.definitions) - set(workspace.prepared) - {BASE}:
             raise Invalid("Prepare the external applications before starting the scheduler")
-        if any(venv for _, venv in workspace.prepared.values()) or (root / ".trials").exists():
-            from .bench import runner
-
-            self.native = runner.NativeRunner(workspace, root)
+        if local and any(venv for _, venv in workspace.prepared.values()):
+            self.native = self._reconciler()
             self.usage = self.native.runtime.sample
+
+    def _reconciler(self) -> "NativeRunner":
+        # A previous installation can still own a trial during startup recovery.
+        from .bench.runner import NativeRunner
+
+        return self.native or NativeRunner(self.workspace, self.root)
 
     def initialize(self) -> None:
         if self.native:
             self.native.runtime.verify()
 
     def stopped(self, active: Active) -> bool:
-        return self.native is None or self.native.stopped(active)
+        path = self.root / ".trials" / active.id
+        if path.is_symlink() or path.parent.is_symlink():
+            return False
+        return not path.exists() or self._reconciler().stopped(active)
 
     def recover(self, active: Active, job: Job, native: Path) -> Outcome | None:
-        if self.native and (
-            self.native.scratch(active).exists() or (native / "initialization.json").exists()
-        ):
-            return self.native.recover(active, job, native)
+        if (self.root / ".trials" / active.id).exists() or (
+            native / "initialization.json"
+        ).exists():
+            return self._reconciler().recover(active, job, native)
         if (native / "result.json").exists():
             return FixtureRunner.recover(active, job, native)
         return recover_outcome(active, job, native)
@@ -59,6 +71,8 @@ class Execution:
         if self.fixture:
             return await self.fixture(work)
         if work.job.benchmark == BASE:
+            if not self.base:
+                raise Invalid("No matching measurement profile")
             return await self.base(work)
         if not self.native:
             raise Invalid("No matching application manifest")
