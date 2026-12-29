@@ -53,6 +53,8 @@ def sampling(wire: Json) -> Json | None:
         "settings_sha256": digest(extras),
         "route": wire.get("path"),
         "timeout_seconds": wire.get("timeout_seconds"),
+        **({"timeout_policy": wire["timeout_policy"]} if wire.get("timeout_policy") else {}),
+        **({"timeout_scope": wire["timeout_scope"]} if wire.get("timeout_scope") else {}),
         "omission_policy": wire.get("omission_policy"),
     }
 

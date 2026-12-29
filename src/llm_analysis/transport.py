@@ -312,6 +312,8 @@ class Connection:
         trace: bool,
         stream_packet: Callable[[Json], Awaitable[None]] | None = None,
         batch_start: float | None = None,
+        observe: Callable[[Reply], None] | None = None,
+        outer_deadline: int | float | None = None,
     ) -> Reply:
         reply = Reply()
         headers = {"Content-Type": "application/json"}
@@ -325,7 +327,7 @@ class Connection:
             )
         start = time.perf_counter()
         if self.activity:
-            self.activity.start(self.timeout)
+            self.activity.start(self.timeout if outer_deadline is None else outer_deadline)
         try:
             async with (
                 asyncio.timeout(self.timeout),
@@ -374,14 +376,18 @@ class Connection:
         ):
             reply.error = "malformed_response"
         finally:
+            # Even cancellation by the relay's deadline must preserve the safe
+            # prefix already delivered. Propagate cancellation after observation.
+            if self._secret and self._echoed_stream(reply):
+                reply = Reply(status=reply.status, error="sensitive_response_discarded")
+            reply.finish_timing(time.perf_counter() - start)
+            reply.batch_offset_seconds = start - batch_start if batch_start is not None else None
             if self.activity:
                 self.activity.end(
                     reply.generated_tokens if reply.finish and not reply.error else None
                 )
-        if self._secret and self._echoed_stream(reply):
-            reply = Reply(status=reply.status, error="sensitive_response_discarded")
-        reply.finish_timing(time.perf_counter() - start)
-        reply.batch_offset_seconds = start - batch_start if batch_start is not None else None
+            if observe:
+                observe(reply)
         return reply
 
     async def batch(

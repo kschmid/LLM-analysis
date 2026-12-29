@@ -193,6 +193,26 @@ def _show_metrics(key: str, metrics: dict) -> None:
     )
 
 
+def _show_limits(data: dict[str, Any], indent: str) -> None:
+    requested = data.get("requested_parallelism")
+    if data.get("isolation_reason"):
+        print(
+            f"{indent}Exclusive endpoint, one job ({data['isolation_reason']})"
+            + (f"  requested {requested}" if requested else "")
+        )
+    elif requested and requested != data.get("parallelism"):
+        print(f"{indent}Parallel jobs {data['parallelism']}  requested {requested}")
+    if data.get("timeouts"):
+        source = data.get("request_timeout_kind")
+        print(
+            indent + "Limits in seconds",
+            ", ".join(
+                f"{key} {sec:g}" + (f" ({source})" if key == "request" and source else "")
+                for key, sec in data["timeouts"].items()
+            ),
+        )
+
+
 def _show_status(data: dict[str, Any]) -> None:
     if "plans" in data:
         if not data["plans"]:
@@ -240,8 +260,7 @@ def _show_status(data: dict[str, Any]) -> None:
             f"repetition {data['repetition']}  {data['state']}  "
             f"{data.get('blocker') or data.get('worker') or ''}"
         )
-        if data.get("isolation_reason"):
-            print(f"    Exclusive endpoint, one job ({data['isolation_reason']})")
+        _show_limits(data, "    ")
         if data.get("attempt_id"):
             print(
                 f"    {data['attempt_id']}  attempt {data['attempt']}  {data['phase']}  "
@@ -257,11 +276,6 @@ def _show_status(data: dict[str, Any]) -> None:
                     if data.get("request_timeout_seconds") and not data.get("timeouts")
                     else ""
                 )
-            )
-        if data.get("timeouts"):
-            print(
-                "    Limits in seconds",
-                ", ".join(f"{key} {sec:g}" for key, sec in data["timeouts"].items()),
             )
         for previous in data.get("history", []):
             print(
@@ -393,8 +407,8 @@ async def _submit(args: argparse.Namespace, config: Path) -> int:
             )
             if review := job.get("capacity_review"):
                 print("  Capacity", review["mode"], review["reason"])
-            if job.get("isolation_reason") and job["action"] == "run":
-                print(f"  Exclusive endpoint, one job ({job['isolation_reason']})")
+            if job["action"] == "run":
+                _show_limits(job, "  ")
             if job.get("reason"):
                 print("  Unscored", job["reason"])
             if job.get("temporary_blockers"):

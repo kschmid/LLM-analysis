@@ -92,6 +92,7 @@ def _job(
     stamp: str,
     folder: Path,
     engine: Scheduler | None,
+    spec: Resolved,
     plan_blocker: str | None = None,
 ) -> dict[str, Any]:
     row: dict[str, Any] = {
@@ -100,6 +101,9 @@ def _job(
         "task": job.task,
         "repetition": job.repetition,
         "parallelism": job.parallelism,
+        "requested_parallelism": spec.plan.entries[job.entry].parallelism,
+        "request_timeout_kind": job.sources.get("request_timeout"),
+        "request_timeout_scope": job.sources.get("request_timeout_scope"),
         "endpoint_exclusive": job.requirements.exclusive,
         "isolation_reason": job.isolation_reason,
         "llm_activity": job.sources.get("llm_activity"),
@@ -290,7 +294,7 @@ def _plan(
         group["total"] += 1
         group[key] += 1
         if detail or progress.active:
-            items.append(_job(job, progress, stamp, folder, engine, live.blocked))
+            items.append(_job(job, progress, stamp, folder, engine, spec, live.blocked))
         if key in ("blocked", "incomplete"):
             blocked_jobs.append(
                 {
@@ -452,6 +456,7 @@ def status(engine: Scheduler, target: str | None = None) -> dict[str, Any]:
                     stamp,
                     engine.store.plans / live.id,
                     engine,
+                    engine.specs[live.id],
                     live.blocked,
                 ),
             }
@@ -501,7 +506,7 @@ def archived_status(archive: Archive, target: str) -> dict[str, Any]:
                 "incidents": _incidents(
                     completed, Snapshot(incidents=archive.incidents()), spec, target
                 ),
-                **_job(job, completed.jobs[target], stamp, folder, None),
+                **_job(job, completed.jobs[target], stamp, folder, None, spec),
             }
     if unreadable:
         raise IntegrityError("Cannot rule out a job in an unreadable archive")

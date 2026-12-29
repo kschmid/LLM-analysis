@@ -190,6 +190,13 @@ def request_records(path: Path, receipt: Receipt) -> list[Json]:
                 )
             }
         )
+        if wire.get("relay_rejection"):
+            calls[-1]["relay_rejection"] = wire["relay_rejection"]
+            calls[-1]["client_status"] = wire["client_status"]
+        if wire.get("timeout_policy"):
+            calls[-1]["timeout_policy"] = wire["timeout_policy"]
+        if wire.get("timeout_scope"):
+            calls[-1]["timeout_scope"] = wire["timeout_scope"]
         calls[-1]["sampling"] = sampling(wire)
     return calls
 
@@ -242,6 +249,12 @@ def observed(
                 score = result.score
         category, reason = attribution(native, calls, result, score, len(expected) == 1)
         status = classify(score, result, state, category)
+        if (
+            native.get("grade_validity") == "under_review"
+            and native.get("review_reason") == "request_deadline_mismatch"
+            and score is None
+        ):
+            status, category, reason = "under_review", "unknown", native["review_reason"]
         if score is not None and inventory.scale == "native":
             status = "native_grade"
         if (
@@ -291,7 +304,9 @@ def observed(
                 reason=reason,
                 evidence=evidence,
                 request=native.get("request"),
-                native=evidence_metrics(native, inventory),
+                native={}
+                if status == "under_review" and native.get("review_reason")
+                else evidence_metrics(native, inventory),
                 attempt_id=receipt.active.id if receipt else None,
                 conditions=environment,
             )

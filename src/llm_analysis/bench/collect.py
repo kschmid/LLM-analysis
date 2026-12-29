@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import resource_log
+from ..deadlines import provenance
 from ..execution import Outcome
 from ..files import (
     CoreError,
@@ -214,24 +215,33 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
     ]
     if end.get("docker_failures") or blocked:
         issues.append("blocked_docker_operation")
+    deadline_mismatches: set[int] = set()
     if requires_model(m) and not summary["calls"]:
         issues.append("missing_inference")
     if not launch:
         issues.append("missing_launch")
     elif summary["calls"]:
         faults = set(summary["faults"])
+        episode = bool(m.recipe.evalscope and m.recipe.evalscope.dataset == loca.NAME)
         if not verify_requests(
             native,
             active,
             job,
             launch,
             termination_faults=faults,
-            episode=bool(m.recipe.evalscope and m.recipe.evalscope.dataset == loca.NAME),
+            episode=episode,
+            timeout_policy=provenance(m.recipe.definition, client=episode),
+            deadline_mismatches=deadline_mismatches,
         ):
             issues.append("request_policy_mismatch")
         summary["faults"] = sorted(faults)
     checksum = launch.get("binding", {}).get("checksum")
-    imported = verdict.grade(native, m, unit, checksum)
+    native_verdict = verdict.grade(native, m, unit, checksum)
+    imported = (
+        verdict.exclude_deadlines(native_verdict, deadline_mismatches)
+        if deadline_mismatches
+        else native_verdict
+    )
     resolution = None
     repo = m.recipe.verifier_repository
     if repo:
@@ -293,10 +303,13 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
         },
         "items": imported.items,
         "aggregation": imported.aggregation,
-        "native_result": imported.result.model_dump(),
+        "native_result": native_verdict.result.model_dump(),
         "resource_samples": {"file": resource_log.FILE, "rows": rows},
         "result": selected.model_dump(),
     }
+    if deadline_mismatches:
+        index["request_deadline_mismatches"] = sorted(deadline_mismatches)
+        index["native_aggregation"] = native_verdict.aggregation
     if repo:
         index["runtime_dependencies"]["verifier"] = "dependency_mirror" if resolution else "unknown"
         if resolution:

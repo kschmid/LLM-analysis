@@ -25,7 +25,9 @@ from .config import (
     Text,
     Versioned,
     WorkerRequirements,
+    architecture,
 )
+from .deadlines import evalscope_clocks, provenance
 from .files import Invalid, digest, read_json
 from .installation import Workspace
 from .protocols import SHA, Artifacts, Suite, Task
@@ -38,7 +40,9 @@ DEFAULT_ACTIVITY = TypeAdapter(dict[Name, LLMActivity]).validate_python(
 )
 
 
-def isolation(bm: Definition, task: Task) -> tuple[LLMActivity, str | None]:
+def isolation(
+    bm: Definition, task: Task, *, deadline: bool = False
+) -> tuple[LLMActivity, str | None]:
     """The strongest evidence wins. Missing timing evidence never implies low activity."""
     activities = (
         bm.llm_activity,
@@ -49,7 +53,9 @@ def isolation(bm: Definition, task: Task) -> tuple[LLMActivity, str | None]:
         return "high", "high_llm_activity"
     if "low" in activities:
         return "low", None
-    timed = bm.timed or task.timed or bm.request_timeout_seconds or bm.task_timeout_seconds
+    timed = (
+        deadline or bm.timed or task.timed or bm.request_timeout_seconds or bm.task_timeout_seconds
+    )
     return "unknown", "timed_unknown_activity" if timed else None
 
 
@@ -88,15 +94,13 @@ def observed_timeouts(workspace: Workspace, name: str, task: str) -> dict[str, f
                         scale if scale is not None else settings.get("timeout_multiplier", 1)
                     )
         else:
-            protocol = native.get("protocol", {})
-            limits.update(
-                episode=protocol.get("episode_seconds"),
-                request=protocol.get("request_seconds")
-                or bm.request_timeout_seconds
-                or native.get("settings", {}).get("timeout"),
-                review=native.get("definition", {}).get("review_timeout"),
-                per_environment=(native.get("sandbox") or {}).get("per_environment_seconds"),
-            )
+            clocks = evalscope_clocks(native)
+            if (
+                bm.request_timeout_seconds
+                and clocks.get("request", bm.request_timeout_seconds) != bm.request_timeout_seconds
+            ):
+                raise Invalid("Configured and resolved request deadlines differ")
+            limits.update(clocks)
     return {
         key: float(value)
         for key, value in limits.items()
@@ -250,7 +254,7 @@ def _requirements(default: Requirements, task: Requirements | None) -> Requireme
     a, b = default.worker, task.worker
     if (
         (a.os and b.os and a.os != b.os)
-        or (a.arch and b.arch and a.arch != b.arch)
+        or (a.arch and b.arch and architecture(a.arch) != architecture(b.arch))
         or (a.cpu_vendor and b.cpu_vendor and a.cpu_vendor.casefold() != b.cpu_vendor.casefold())
     ):
         raise Invalid("Conflicting task and benchmark worker requirements")
@@ -302,9 +306,13 @@ def _generation(
         if override or plan or bm.generation.reasoning_effort or profile.reasoning_effort:
             raise Invalid("Explicit reasoning effort unsupported by this profile")
         effort, source = None, "unsupported"
-    return Generation.model_validate(
+    generation = Generation.model_validate(
         {**bm.generation.model_dump(), "reasoning_effort": effort}
-    ), source
+    )
+    for limit in generation.published_token_limits:
+        if limit.revision is None:
+            limit.revision = bm.revision
+    return generation, source
 
 
 def resolve(
@@ -435,18 +443,31 @@ def resolve(
                         }
                     )
                 policy: dict[str, str] = {}
+                relay_deadline = None
+                timeouts = observed_timeouts(workspace, name, task_id)
                 if plan.benchmarks:
-                    activity, reason = isolation(bm, task)
+                    activity, reason = isolation(bm, task, deadline=bool(timeouts))
+                    if timeouts.get("request"):
+                        client = name in workspace.prepared and bool(
+                            workspace.prepared[name][0]
+                            .manifest.units[task_id]
+                            .native.get("protocol", {})
+                            .get("request_seconds")
+                        )
+                        origin = provenance(bm, client=client)
+                        policy["request_timeout"] = origin["kind"]
+                        if name in workspace.prepared:
+                            policy["request_timeout_scope"] = "relay_request"
+                            relay_deadline = {
+                                **origin,
+                                "scope": "relay_request",
+                                "seconds": timeouts["request"],
+                            }
                     policy["llm_activity"] = activity
                     if reason:
                         policy["endpoint_isolation"] = reason
                         req = req.model_copy(update={"exclusive": True})
-                    if (
-                        bm.timed
-                        or task.timed
-                        or bm.request_timeout_seconds
-                        or bm.task_timeout_seconds
-                    ):
+                    if bm.timed or task.timed or timeouts:
                         policy["timed"] = "yes"
                 # Independent of the selected inference server and the assigned worker.
                 calibration = digest(
@@ -465,6 +486,7 @@ def resolve(
                             for k, v in {
                                 "tool_budget": bm.tool_budget,
                                 "request_timeout": bm.request_timeout_seconds,
+                                "relay_deadline": relay_deadline,
                                 "task_timeout": bm.task_timeout_seconds,
                                 "output_limits": [
                                     p.model_dump() for p in generation.published_token_limits
@@ -515,7 +537,7 @@ def resolve(
                             else "benchmark",
                         },
                         timeout_seconds=bm.task_timeout_seconds,
-                        timeouts=observed_timeouts(workspace, name, task_id),
+                        timeouts=timeouts,
                         # Each native CLI is an independent runner. Reserve the full packed
                         # size as a conservative staging bound, even for one selected task.
                         staging_mib=(workspace.prepared[name][0].manifest.bytes + 1048575)

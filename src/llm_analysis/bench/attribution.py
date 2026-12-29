@@ -96,6 +96,32 @@ class SingleTurn:
         return self.wire[key].popleft()
 
 
+def verified_deadline(row: dict, job: Job, launch: dict, expected: dict | None) -> bool:
+    """Compare the wire clock to the accepted job and frozen declaration."""
+    seconds = row.get("timeout_seconds")
+    scope = job.sources.get("request_timeout_scope")
+    reported = row.get("timeout_policy")
+    assigned = job.timeouts.get("request")
+    if not scope:
+        # Older journals can contain a clock with no declared origin. They
+        # describe client-side settings, never a new end-to-end deadline.
+        return (
+            reported is None
+            and launch.get("request_timeout_scope") is None
+            and row.get("timeout_scope") is None
+            and (seconds is None or (type(seconds) in (float, int) and seconds == assigned))
+        )
+    policy = expected or {"kind": job.sources["request_timeout"]}
+    return (
+        type(seconds) in (float, int)
+        and seconds == assigned
+        and reported == policy
+        and reported.get("kind") == job.sources["request_timeout"]
+        and row.get("timeout_scope") == scope
+        and launch.get("request_timeout_scope") == scope
+    )
+
+
 def verify_requests(
     native: Path,
     active: Active,
@@ -104,6 +130,8 @@ def verify_requests(
     *,
     episode: bool = False,
     termination_faults: set[str] | None = None,
+    timeout_policy: dict | None = None,
+    deadline_mismatches: set[int] | None = None,
 ) -> bool:
     """Check successful wire records against the authorized model and effective budgets."""
     consumed = Consumption()
@@ -125,6 +153,10 @@ def verify_requests(
                 if row.get("count_source") and type(tokens) is int and tokens >= 0:
                     consumed = consumed.add(tokens)
                 continue
+            if not verified_deadline(row, job, launch, timeout_policy):
+                if deadline_mismatches is None:
+                    return False
+                deadline_mismatches.add(row["call"])
             params = row["parameters"]
             window = RequestWindow.model_validate(row["window"])
             if (

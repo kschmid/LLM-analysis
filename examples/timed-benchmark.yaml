@@ -6,4 +6,5 @@ revision: demo-1
 llm_activity: high
 task_timeout_seconds: 3600
 request_timeout_seconds: 60
+request_timeout_policy: {kind: local}
 tool_budget: 500

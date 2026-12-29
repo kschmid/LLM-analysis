@@ -9,6 +9,7 @@ import h11
 import httpx
 
 from ..config import EndpointProfile, Generation, Interface
+from ..deadlines import provenance
 from ..execution import Work
 from ..files import Invalid, canonical, loads, now, write_json
 from ..generation import Consumption, RequestWindow
@@ -25,8 +26,16 @@ def requires_model(manifest: Manifest) -> bool:
 
 
 def compatible(
-    profile: EndpointProfile, gen: Generation, manifest: Manifest, *, local_credentials: bool = True
+    profile: EndpointProfile,
+    gen: Generation,
+    manifest: Manifest,
+    *,
+    local_credentials: bool = True,
+    task: str | None = None,
 ) -> None:
+    if task is not None and task not in manifest.units:
+        raise Invalid("Unknown selection for native execution")
+    units = [manifest.units[task]] if task else list(manifest.units.values())
     if not requires_model(manifest):
         return
     if manifest.recipe.evalscope and manifest.recipe.evalscope.dataset == "loca_bench_256k":
@@ -36,10 +45,7 @@ def compatible(
             point.parallelism == 1 and point.context >= loca.CONTEXT for point in profile.points()
         ):
             raise Invalid("LOCA 256K requires a declared 262144-token single stream")
-        if any(
-            u.native.get("protocol") != loca.protocol(manifest.recipe)
-            for u in manifest.units.values()
-        ):
+        if any(u.native.get("protocol") != loca.protocol(manifest.recipe) for u in units):
             raise Invalid("Unqualified LOCA policy")
     if (
         manifest.recipe.evalscope
@@ -60,7 +66,7 @@ def compatible(
     if (
         manifest.recipe.evalscope
         and any(p.scope != "per_response" for p in gen.published_token_limits)
-        and any(sum(map(len, u.samples.values())) != 1 for u in manifest.units.values())
+        and any(sum(map(len, u.samples.values())) != 1 for u in units)
     ):
         raise Invalid("A cumulative budget requires an unambiguous single native sample")
 
@@ -125,12 +131,17 @@ class Relay:
         self.options = work.profile.interface or Interface()
         self.episode = loca.ToolBudget(episode) if episode is not None else None
         self.timeout = (
-            loca.SECONDS if self.episode else work.protocol.definition.request_timeout_seconds
+            loca.SECONDS
+            if self.episode
+            else (
+                work.protocol.definition.request_timeout_seconds or work.job.timeouts.get("request")
+            )
         )
+        self.timeout_policy = provenance(work.protocol.definition, client=bool(self.episode))
         self.abort = asyncio.Event()
-        self.client = Connection(
-            work.profile, self.timeout, transport=transport, activity=work.activity
-        )
+        # The outer clock includes formatting and counting. Duplicating it on
+        # HTTP operations can race the deadline and mislabel it as an outage.
+        self.client = Connection(work.profile, None, transport=transport, activity=work.activity)
         self.socket = Server(root / "model.sock", self.handle)
         self.consumed = Consumption()
         self.records: list[dict[str, Any]] = []
@@ -157,14 +168,39 @@ class Relay:
                 "path": request.target.decode(),
             }
             start = time.perf_counter()
+            deadline = asyncio.timeout(self.timeout)
+            record["timeout_seconds"] = self.timeout
+            if self.timeout is not None:
+                record["timeout_policy"] = self.timeout_policy
+                record["timeout_scope"] = "relay_request"
             try:
+                if self.faults:
+                    # The evidence gap is permanent for this trial. A retryable HTTP
+                    # conflict can keep the client backing off without doing any work.
+                    record.update(
+                        relay_rejection="prior_request_failed",
+                        client_status=422,
+                        latency_seconds=0.0,
+                        input_tokens=0,
+                        output_tokens=0,
+                        cached_tokens=0,
+                    )
+                    await peer.json(
+                        422, {"error": {"message": "Trial request history is incomplete"}}
+                    )
+                    return
                 payload = loads(raw)
                 if not isinstance(payload, dict):
                     raise Invalid("Invalid model request")
-                async with asyncio.timeout(self.timeout):
+                async with deadline:
                     await self.respond(peer, payload, record)
             except TimeoutError:
-                self.faults.append("transient")
+                if deadline.expired():
+                    fault = self.timeout_policy["kind"] + "_request_deadline"
+                    record["termination"] = fault
+                    self.faults.append(fault)
+                else:
+                    self.faults.append("transient")
                 if not peer.sent:
                     await peer.json(504, {"error": {"message": "Model request timed out"}})
             except (Invalid, TypeError, KeyError, ValueError):
@@ -174,9 +210,11 @@ class Relay:
                         400, {"error": {"message": "Request did not meet the locked protocol"}}
                     )
             except ConnectionError:
-                self.faults.append("client_disconnected")
+                if not record.get("relay_rejection"):
+                    self.faults.append("client_disconnected")
             except asyncio.CancelledError:
-                self.faults.append("cancelled_request")
+                if not record.get("relay_rejection"):
+                    self.faults.append("cancelled_request")
                 raise
             finally:
                 record.update(elapsed_seconds=time.perf_counter() - start, faults=list(self.faults))
@@ -203,7 +241,6 @@ class Relay:
         record["reasoning_effort"] = work.job.generation.reasoning_effort
         record["effective_effort"] = body.get("reasoning_effort")
         record["omission_policy"] = work.profile.omitted_output
-        record["timeout_seconds"] = self.timeout
         if self.episode:
             if self.episode.overflow:
                 # The wrapper could have completed a claim in the allowed prefix.
@@ -217,9 +254,6 @@ class Relay:
                 self.faults.append("incomplete_tool_environment")
                 await peer.json(409, {"error": {"message": "Unverified LOCA tool environment"}})
                 return
-        if self.faults:
-            await peer.json(409, {"error": {"message": "Trial request history is incomplete"}})
-            return
         window = None
         if self.options.count_route:
             formatted = await self.client.count(body)
@@ -257,6 +291,18 @@ class Relay:
                 await peer.begin(200, "text/event-stream")
             await peer.data(b"data: " + canonical(packet) + b"\n\n")
 
+        def observe(reply: Reply) -> None:
+            record.update(
+                response=reply.raw,
+                status=reply.status,
+                latency_seconds=reply.latency_seconds,
+                ttft_seconds=reply.ttft_seconds,
+                input_tokens=reply.prompt_tokens,
+                output_tokens=reply.generated_tokens,
+                cached_tokens=reply.cached_tokens,
+                termination=reply.finish,
+            )
+
         reply = await self.client.send(
             canonical(body),
             route,
@@ -264,17 +310,9 @@ class Relay:
             index=0,
             size=1,
             trace=False,
+            observe=observe,
+            outer_deadline=self.timeout,
             stream_packet=emit if body.get("stream") else None,
-        )
-        record.update(
-            response=reply.raw,
-            status=reply.status,
-            latency_seconds=reply.latency_seconds,
-            ttft_seconds=reply.ttft_seconds,
-            input_tokens=reply.prompt_tokens,
-            output_tokens=reply.generated_tokens,
-            cached_tokens=reply.cached_tokens,
-            termination=reply.finish,
         )
         if reply.error:
             self.faults.append(reply.error)

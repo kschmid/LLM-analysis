@@ -123,6 +123,7 @@ def placements(
                             workspace.profile(spec.endpoint_id),
                             job.generation,
                             frozen.manifest,
+                            task=job.task,
                             local_credentials=not (remote or static),
                         )
                     except Invalid as exc:
@@ -261,6 +262,9 @@ def preview(
             "parallelism": job.parallelism,
             "requested_parallelism": spec.plan.entries[job.entry].parallelism,
             "endpoint_exclusive": job.requirements.exclusive,
+            "timeouts": job.timeouts,
+            "request_timeout_kind": job.sources.get("request_timeout"),
+            "request_timeout_scope": job.sources.get("request_timeout_scope"),
             "isolation_reason": job.isolation_reason,
             "llm_activity": job.sources.get("llm_activity"),
             "streams_per_job": job.requirements.streams,

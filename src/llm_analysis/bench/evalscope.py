@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Requirements, WorkerRequirements
+from ..deadlines import evalscope_clocks
 from ..files import Invalid, digest, write_json
 from ..protocols import Task
 from . import enclave, loca
@@ -200,7 +201,7 @@ def inventory(
         task = Task(
             id=name,
             checksum=digest(data),
-            timed=bool(data["settings"].get("timeout")) or bool(images),
+            timed=bool(evalscope_clocks(data)) or bool(images),
             llm_activity="high" if spec.dataset == "loca_bench_256k" else "unknown",
             requirements=requirements,
         )

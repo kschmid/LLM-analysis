@@ -22,7 +22,7 @@ def usage(path: Path) -> dict[str, Any]:
             {k: v for k, v in row.items() if k not in ("response", "parameters", "incoming")}
         )
 
-    def total(key: str) -> int | None:
+    def total(key: str) -> int | float | None:
         if not rows or any(r.get(key) is None for r in rows):
             return None
         return sum(r[key] for r in rows)
@@ -33,9 +33,13 @@ def usage(path: Path) -> dict[str, Any]:
         "output_tokens": total("output_tokens"),
         "cached_tokens": total("cached_tokens"),
         "faults": sorted({v for r in rows for v in r.get("faults", [])}),
-        "stop_reason": rows[-1].get("termination") if rows else None,
+        "stop_reason": next(
+            (row.get("termination") for row in reversed(rows) if not row.get("relay_rejection")),
+            None,
+        ),
+        "relay_rejections": sum(bool(row.get("relay_rejection")) for row in rows),
         "ttft_seconds": rows[0].get("ttft_seconds") if rows else None,
-        "llm_seconds": sum(r.get("latency_seconds", 0) for r in rows),
+        "llm_seconds": total("latency_seconds"),
         "limits": [
             r["termination"] for r in rows if r.get("termination") in {"published_limit", "context"}
         ],
@@ -45,6 +49,15 @@ def usage(path: Path) -> dict[str, Any]:
 def issue(job: Job, summary: dict, *, harbor: bool) -> Result | None:
     faults = summary["faults"]
     if faults:
+        for kind in ("published", "framework", "local"):
+            reason = kind + "_request_deadline"
+            if reason in faults:
+                return Result(
+                    grade_validity="ungraded",
+                    category="published_limit" if kind == "published" else "infrastructure_failure",
+                    reason=reason,
+                    retryable=False,
+                )
         if set(faults) == {"tool_budget_exhausted"}:
             return Result(
                 grade_validity="ungraded",

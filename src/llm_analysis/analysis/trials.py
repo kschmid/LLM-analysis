@@ -101,6 +101,22 @@ def conditions(job: Job, protocol: Protocol, record: Measurement) -> Json:
         "generation": job.generation.model_dump(),
         "task_timeout_seconds": job.timeout_seconds,
         "request_timeout_seconds": definition.request_timeout_seconds,
+        **(
+            {
+                "request_timeout_policy": definition.request_timeout_policy.model_dump(
+                    exclude_none=True
+                )
+                if definition.request_timeout_policy
+                else {"kind": job.sources["request_timeout"]}
+            }
+            if "request_timeout" in job.sources
+            else {}
+        ),
+        **(
+            {"request_timeout_scope": job.sources["request_timeout_scope"]}
+            if "request_timeout_scope" in job.sources
+            else {}
+        ),
         "timeouts": job.timeouts,
         "tool_budget": definition.tool_budget,
         "endpoint_ceiling": support.get("output_ceiling"),

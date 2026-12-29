@@ -83,6 +83,8 @@ def protocol(recipe: Recipe) -> dict:
         raise Invalid("LOCA 256K requires the native 262144 context and 500-tool budget")
     seconds = definition.request_timeout_seconds or SECONDS
     episode = definition.task_timeout_seconds or 3600
+    if definition.request_timeout_policy and definition.request_timeout_policy.kind != "framework":
+        raise Invalid("The LOCA request deadline belongs to the original client")
     if seconds != SECONDS:
         raise Invalid("The installed ReAct client uses a fixed 60-second transport deadline")
     if params.get("harness_timeout", episode) != episode or (

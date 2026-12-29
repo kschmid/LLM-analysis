@@ -79,6 +79,21 @@ def fields(m: Measurement, selection: Selection) -> Fields:
         "task_timeout_seconds": job.timeout_seconds,
         "request_timeout_seconds": definition.request_timeout_seconds,
         **flatten(job.timeouts, "timeouts"),
+        **(
+            {"timeouts.request_scope": job.sources["request_timeout_scope"]}
+            if "request_timeout_scope" in job.sources
+            else {}
+        ),
+        **(
+            flatten(
+                definition.request_timeout_policy.model_dump(exclude_none=True)
+                if definition.request_timeout_policy
+                else {"kind": job.sources["request_timeout"]},
+                "timeouts.request_policy",
+            )
+            if "request_timeout" in job.sources
+            else {}
+        ),
         **flatten(settings, "generation"),
         "generation_sha256": digest(settings),
         "effort": job.generation.reasoning_effort,

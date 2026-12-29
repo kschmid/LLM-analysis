@@ -228,7 +228,7 @@ class Activity:
     completed: int = 0
     tokens: int = 0
     missing_usage: bool = False
-    timeout: int | None = None
+    timeout: int | float | None = None
     remote: dict[str, Any] | None = None
 
     def mark(self, phase: str | None = None, source: str = "runner") -> None:
@@ -237,7 +237,7 @@ class Activity:
         self.last_activity_at = now()
         self.last_activity_source = source
 
-    def start(self, timeout: int | None) -> None:
+    def start(self, timeout: int | float | None) -> None:
         self.mark(source="client")
         self.pending += 1
         self.timeout = timeout

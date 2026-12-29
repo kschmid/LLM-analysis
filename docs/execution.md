@@ -42,6 +42,26 @@ The application runs inside a private process and network namespace. The install
 
 For each request, the relay removes framework token defaults. It sets the applicable output allowance from remaining context, the actual endpoint ceiling and any sourced published limits. The relay sends the selected reasoning effort explicitly on supporting endpoints. It retains request settings, response packets, usage, elapsed time, stop reason and the limiting conditions in `requests/`. A mismatched count, unsupported hidden control or unexplained truncation prevents acceptance. A missing verdict never receives an inferred zero.
 
+Omitting a revision on a published token limit binds that limit to the benchmark definition's revision when a new plan is resolved. Include an explicit revision when a separate release defines the budget. The scheduler checks a cumulative budget against the selected native unit. A different unit with multiple samples can still require a separate integration.
+
+### Request deadlines
+
+Use `request_timeout_seconds` only to represent a real deadline. Add `request_timeout_policy` to specify its origin. The [local timing example](../examples/timed-benchmark.yaml) and the [LOCA client](../examples/loca-recipe.yaml) show two different cases. For a published deadline, supply the URL and revision of the actual rule. This fictional example shows the syntax.
+
+```yaml
+request_timeout_seconds: 90
+request_timeout_policy:
+  kind: published
+  source: https://benchmark.example.invalid/rules
+  revision: sample-1
+```
+
+An explicit timeout without a policy defaults to `local`. A clock provided by the installed framework defaults to `framework`. LOCA's original 60-second client deadline always belongs to the framework. Review, episode and sandbox clocks keep their own scopes. A relay deadline covers the formatted count and the model request together. If it expires, the journal gives the origin and seconds. A published expiry is a `published_limit`. A local or framework expiry is an `infrastructure_failure`. Neither creates an endpoint outage or an automatic retry. An official timeout grade requires the benchmark's own grading evidence.
+
+On a timed-out stream the journal keeps the status, safe packets, time to first token and model latency observed so far. Usage remains unknown until the server supplies counts. Even a recorded usage packet cannot certify a response interrupted by the deadline. Recovery compares each successful call with the original duration, scope, source and revision. A mismatch prevents aggregate reuse while preserving other independently verified items. If a client retries after a terminal relay error, it receives HTTP 422. The journal marks the rejected call with `relay_rejection` and `client_status`. It adds no model time or tokens. The original error and measured time remain visible. The journal keeps the original native verdict. The item report identifies the affected request and shows `request_deadline_mismatch` even when another item in that batch failed for a different reason.
+
+Use `timeouts.request_policy.kind` in catalog queries. Earlier records retain unknown origins when that distinction was unavailable. New native request deadlines include the scope `relay_request`, the origin and seconds in the measurement identity. A prior client-only clock cannot satisfy a new relay deadline. Finish older active runs with the original installation or explicitly cancel and resubmit them when the scheduler reports `configuration_changed`.
+
 ## Isolation and cleanup
 
 Linux must permit unprivileged user, PID, mount and network namespaces and have `unshare`, `ip` and `/proc`. Check the namespace facilities on the worker with `unshare -Urnpf --kill-child=KILL --mount-proc -- true`. Use a trusted worker and trusted external applications. The controls verify benchmark conditions within that machine boundary.

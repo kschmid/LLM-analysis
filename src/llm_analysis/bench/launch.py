@@ -82,7 +82,7 @@ def prepare(
         or not runtime.datasets.available(m.dataset)
     ):
         raise IntegrityError("Work no longer matches the verified installation")
-    compatible(work.profile, job.generation, m)
+    compatible(work.profile, job.generation, m, task=job.task)
     native_limits(locked, job.task, job.requirements)
     check_software(locked, venv, scratch)
     for key in set(unit.images.values()):
@@ -105,6 +105,7 @@ def prepare(
             "system": work.profile.identity(),
             "worker": work.worker.model_dump(),
             "claim": work.active.claim.model_dump(),
+            "request_timeout_scope": job.sources.get("request_timeout_scope"),
             "network": unit.network,
             **evidence,
         },

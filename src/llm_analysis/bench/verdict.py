@@ -471,6 +471,29 @@ def evalscope(folder: Path, m: Manifest, unit: Unit) -> Verdict:
     )
 
 
+def exclude_deadlines(verdict: Verdict, failed: set[int]) -> Verdict:
+    """A conflicting request invalidates the aggregate and every item it supported."""
+    missing = unknown("request_deadline_mismatch", review=True)
+    independent = verdict.aggregation.get("source") == "evalscope"
+    items = []
+    for item in verdict.items:
+        link = item.get("request")
+        calls = link if isinstance(link, list) else [link]
+        if independent and calls and all(type(n) is int and n not in failed for n in calls):
+            items.append({**item, "grade_validity": "valid"})
+        else:
+            # Keep the association with the wire record. A different failure
+            # elsewhere in this attempt must not be attributed to this item.
+            items.append(
+                {**item, "grade_validity": "under_review", "review_reason": missing.result.reason}
+            )
+    return Verdict(
+        missing.result,
+        items,
+        {**verdict.aggregation, "mode": "missing", "verified_items": independent},
+    )
+
+
 def grade(folder: Path, m: Manifest, unit: Unit, checksum: str | None = None) -> Verdict:
     try:
         if m.recipe.harbor:

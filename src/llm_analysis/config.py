@@ -346,6 +346,11 @@ class Component(Schema):
         return self
 
 
+def architecture(arch: str) -> str:
+    name = arch.lower()
+    return {"amd64": "x86_64", "x64": "x86_64", "aarch64": "arm64"}.get(name, name)
+
+
 class Processor(Schema):
     cpu_vendor: Name | None = Field(default=None, exclude_if=lambda s: s is None)
     instructions: list[Name] = Field(default_factory=list, exclude_if=lambda s: not s)
@@ -377,6 +382,20 @@ class Requirements(Schema):
         return value
 
 
+class RequestDeadline(Schema):
+    kind: Literal["published", "framework", "local"]
+    source: str | None = Field(default=None, pattern=r"^https://[^\s]+$")
+    revision: Text | None = None
+
+    @model_validator(mode="after")
+    def documented(self) -> Self:
+        if self.source:
+            check_url(self.source)
+        if self.kind == "published" and not (self.source and self.revision):
+            raise ValueError("A published request deadline needs its source and revision")
+        return self
+
+
 class Definition(Versioned):
     provider: Name
     benchmark: Name
@@ -388,9 +407,18 @@ class Definition(Versioned):
     llm_activity: LLMActivity = "unknown"
     timed: bool = False  # Upstream enforces a deadline even when it owns the numeric value.
     request_timeout_seconds: Positive | None = None
+    request_timeout_policy: RequestDeadline | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     task_timeout_seconds: Positive | None = None
     tool_budget: Positive | None = None
     retries_allowed: bool = True
+
+    @model_validator(mode="after")
+    def request_policy(self) -> Self:
+        if self.request_timeout_policy and not self.request_timeout_seconds:
+            raise ValueError("A request deadline policy requires request_timeout_seconds")
+        return self
 
 
 class Selection(Schema):

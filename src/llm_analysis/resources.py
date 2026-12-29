@@ -17,6 +17,7 @@ from .config import (
     Resources,
     Schema,
     Worker,
+    architecture,
 )
 from .files import Invalid, digest, now
 from .planning import Job, new_id
@@ -498,11 +499,6 @@ def remaining(
         )
         free[k] = max(0, round(available, 9))
     return Amount(**free)
-
-
-def architecture(arch: str) -> str:
-    name = arch.lower()
-    return {"amd64": "x86_64", "x64": "x86_64", "aarch64": "arm64"}.get(name, name)
 
 
 def compatible_platform(worker: Worker, platform: str) -> bool:

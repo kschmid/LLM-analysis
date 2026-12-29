@@ -33,7 +33,7 @@ For B, `llm_activity` is a classification supplied by a benchmark definition, in
 | `unknown` or omitted | One job alone | Normal admission |
 | `low` | Normal admission | Normal admission |
 
-A task or request timeout implies timed execution. Set `timed: true` when the upstream harness owns a deadline, including an episode deadline. A tool budget alone imposes no deadline. Any high declaration takes priority. An explicit exclusive protocol always takes priority too. The built-in list matches exact IDs ignoring case, including LOCA, SWE-bench, SWE-rebench, Terminal-Bench and the aliases `loca`, `swer`, `tb21` and `tb41`. Declare activity explicitly for other identifiers.
+A task or request timeout implies timed execution. The scheduler reads native application clocks, including generation, review and episode deadlines. Set `timed: true` for a deadline the installed harness does not expose. See [request deadlines](execution.md#request-deadlines) for the distinction between local, framework and published clocks. A tool budget alone imposes no deadline. Any high declaration takes priority. An explicit exclusive protocol always takes priority too. The built-in list matches exact IDs ignoring case, including LOCA, SWE-bench, SWE-rebench, Terminal-Bench and the aliases `loca`, `swer`, `tb21` and `tb41`. Declare activity explicitly for other identifiers.
 
 ```sh
 llm-analysis --config examples/installation.yaml submit examples/timed-plan.yaml --endpoint demo-hosted --json

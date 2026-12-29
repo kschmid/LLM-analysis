@@ -148,6 +148,18 @@ def check_native(
             )
         else:
             config, units = evalscope.inventory(m.recipe, venv, work, manager)
+            # Old locks derived this redundant flag from the legacy timeout alone.
+            # Compare the native settings exactly. Scheduling re-reads both clocks.
+            for task, unit in units.items():
+                prior = m.units.get(task)
+                if (
+                    prior
+                    and unit.task.timed
+                    and not prior.task.timed
+                    and not unit.images
+                    and not unit.native.get("settings", {}).get("timeout")
+                ):
+                    unit.task.timed = False
         if digest(config) != digest(m.configuration) or units != m.units:
             raise IntegrityError("Effective native protocol, defaults or task selection changed")
 
