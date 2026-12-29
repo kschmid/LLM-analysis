@@ -128,7 +128,7 @@ def unit():
 
 def make_guard(tmp_path, unit):
     m = SimpleNamespace(
-        recipe=SimpleNamespace(evalscope=True),
+        recipe=SimpleNamespace(evalscope=True, verifier_repository=None),
         images={"verified": SimpleNamespace(alias="sample:v1", id=IMAGE)},
     )
     return Guard("a" * 64, tmp_path, tmp_path / "native", m, unit)

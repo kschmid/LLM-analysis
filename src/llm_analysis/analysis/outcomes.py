@@ -76,6 +76,7 @@ class Attempt(Schema):
     tool_calls: Count | None
     network: Json
     runtime_dependencies: dict[Text, Text]
+    verifier_resolution: Json | None = Field(default=None, exclude_if=lambda v: v is None)
     calls: list[Json]
     faults: list[Text] = Field(default_factory=list)
 

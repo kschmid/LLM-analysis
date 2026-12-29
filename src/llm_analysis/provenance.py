@@ -40,7 +40,7 @@ def runtime() -> Runtime:
 
     packages = {name: version(name) for name in ("pydantic", "PyYAML", "psutil", "httpx", "h11")}
     # Inventory the installed distributions without importing optional worker code.
-    for name in ("tokenizers", "tomli-w", "dockerfile-parse"):
+    for name in ("tokenizers", "tomli-w", "dockerfile-parse", "packaging"):
         try:
             release = version(name)
             packages[name] = release if isinstance(release, str) and release.strip() else "unknown"

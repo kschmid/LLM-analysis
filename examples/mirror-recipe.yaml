@@ -1,0 +1,31 @@
+# Only for the original tasks from make_mirror.py. The URL identifies the source.
+definition:
+  provider: harbor
+  benchmark: local-wheel-check
+  revision: test-1
+  protocol: synthetic-offline-verifier
+environment:
+  revision: test-1
+  network: {agent: benchmark_required, verifier: dependency_mirror}
+  verifier_mirror: demo-packages
+venv: harbor
+platform: linux/amd64
+source: {directory: tasks}
+harbor:
+  local_protocol: Test of a separate verifier with one local pip installation
+  agent: oracle
+  reward_scale: binary
+  network_probe: alpine:3.23.4@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11
+changes:
+  verifier_mirror: The synthetic test protocol explicitly requires these frozen local wheels.
+verifier_repository:
+  repository:
+    snapshot: demo-snapshot-1
+    url: https://packages.example.invalid/snapshots/demo-snapshot-1/
+    upstream_fallback: false
+  directory: wheels
+  requested:
+    mirror-smoke: [local-score]
+  wheels:
+    local_factor-1.0-py3-none-any.whl: eacb77a76f4f3e54c0dc4880425db6f3750aa415266217359b4e254f994142a1
+    local_score-1.0-py3-none-any.whl: 089eb4304e7922d19f9134f4246e5465f018e516547542ad830c259da31618f3

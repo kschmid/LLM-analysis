@@ -20,7 +20,7 @@ from ..outcomes import recover_outcome, seal
 from ..planning import Job
 from ..protocols import Result
 from ..state import Active, evidence_files
-from . import accounting, enclave, episodes, loca, network, ownership, telemetry, verdict
+from . import accounting, enclave, episodes, loca, mirror, network, ownership, telemetry, verdict
 from .attribution import verify_requests
 from .images import docker
 from .models import Locked, Manifest, Unit
@@ -220,6 +220,15 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
         issues.append("request_policy_mismatch")
     checksum = launch.get("binding", {}).get("checksum")
     imported = verdict.grade(native, m, unit, checksum)
+    resolution = None
+    repo = m.recipe.verifier_repository
+    if repo:
+        states = read_json(native / "stopped.json")["containers"]
+        resolution = mirror.confirmed(native, repo, unit, states)
+        if not resolution and (
+            imported.result.complete or any(s["role"] == "verifier/main" for s in states)
+        ):
+            issues.append("unverified_verifier_dependencies")
     selected = classify(active, job, imported.result, m, summary, end, issues)
     selected = Result.model_validate(
         {
@@ -275,6 +284,10 @@ def collect(native: Path, active: Active, job: Job, locked: Locked) -> Outcome:
         "resource_samples": {"file": resource_log.FILE, "rows": rows},
         "result": selected.model_dump(),
     }
+    if repo:
+        index["runtime_dependencies"]["verifier"] = "dependency_mirror" if resolution else "unknown"
+        if resolution:
+            index["verifier_resolution"] = resolution
     write_json(native / "index.json", index)
     evidence_files(native)
     sync_tree(native)
@@ -306,6 +319,9 @@ def finish(
                 network.retry(owner, native)
                 quiesce(owner, native)
             preserve(scratch, native)
+            repository = locked.manifest.recipe.verifier_repository
+            if repository:
+                mirror.capture(scratch, native, repository, locked.manifest.units[job.task])
             spec = locked.manifest.recipe.evalscope
             if spec and spec.dataset == loca.NAME:
                 loca.collect(native, locked.manifest.units[job.task], owner)

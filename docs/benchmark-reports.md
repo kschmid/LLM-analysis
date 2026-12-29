@@ -62,3 +62,7 @@ The [shared decision contract](comparison.md#script-decisions) applies. Read the
 `operations` separates the observed attempts from the final attempts. Durations are summed execution intervals and may overlap. The original source attempt contributes the usage for a reused job. One request batch contributes its token counts once. Missing measurements stay unavailable. The attempt records show the per-call window, effective effort, timing and termination where available.
 
 Use an optional price entry by measurement ID or model name. The ID takes precedence. Supply a currency, source label and rates per million tokens. Cached tokens receive the standard input rate unless a separate rate is supplied. Distinct cache pricing needs a measured cache count. The estimate uses the original final attempts, excluding retry overhead. It is an estimate of like-for-like work, separate from a provider invoice. Missing usage, mixed partial attempts, unresolved grades and an empty success count make a cost-per-solution estimate unavailable.
+
+## Verifier packages
+
+For a [frozen verifier snapshot](mirrors.md), `verifier_resolution` records the validated pip resolution for the attempt. A comparison reports `different_verifier_dependencies` in the benchmark warnings when the snapshot, pip version or package identity differs. Incompatible conditions stay outside the matched set. `unknown_runtime_dependencies` identifies unobserved roles independently. The report checksum locates the original observation. A change in that checksum alone need not change package identity.

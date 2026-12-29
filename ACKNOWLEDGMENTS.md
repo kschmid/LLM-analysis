@@ -33,6 +33,7 @@ The [package metadata](pyproject.toml) declares supported versions. The [lock fi
 | [typing-inspection](https://github.com/pydantic/typing-inspection) | 0.4.5 | MIT | Annotation inspection |
 | [HTTPX](https://github.com/encode/httpx) | 0.29.0 | BSD-3-Clause | Asynchronous requests and streaming |
 | [httpcore](https://github.com/encode/httpcore) | 1.0.9 | BSD-3-Clause | HTTP transport |
+| [packaging](https://github.com/pypa/packaging) | 26.4 | Apache-2.0 OR BSD-2-Clause | Parse wheel metadata and distribution requirements for the optional verifier snapshot |
 | [Tomli-W](https://github.com/hukkin/tomli-w) | 1.2.0 | MIT | Write the verified trial copy of a task configuration |
 | [dockerfile-parse](https://github.com/containerbuildsystem/dockerfile-parse) | 2.0.1 | BSD-3-Clause | Read Dockerfile build stages and parent images |
 | [h11](https://github.com/python-hyper/h11) | 0.16.0 | MIT | HTTP protocol |
@@ -41,7 +42,7 @@ The [package metadata](pyproject.toml) declares supported versions. The [lock fi
 | [idna](https://github.com/kjd/idna) | 3.22 | BSD-3-Clause | Domain encoding |
 | [Tokenizers](https://github.com/huggingface/tokenizers) | 0.23.3 | Apache-2.0 | Optional offline tokenizer JSON support |
 
-Tomli-W and dockerfile-parse are optional worker dependencies. The optional tokenizer distribution brings its own dependencies as recorded in `uv.lock`. Tokenizer files remain user-supplied. Loading a local file does not use a model hub.
+Tomli-W, dockerfile-parse and packaging are optional worker dependencies. The optional tokenizer distribution brings its own dependencies as recorded in `uv.lock`. Tokenizer files remain user-supplied. Loading a local file does not use a model hub.
 
 ## Base capabilities
 
@@ -49,6 +50,8 @@ Tomli-W and dockerfile-parse are optional worker dependencies. The optional toke
 - [CPython](https://github.com/python/cpython) source and documentation provided inputs for earlier probability checks. The [standard corpus](src/llm_analysis/base/corpus.json) and deterministic generators are original synthetic material prepared for this repository. The six source documents are offered under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). They contain no copied source excerpts or benchmark questions. The base probes are independent implementations of the [measurement design](architecture/LLM-ANALYSIS.md), including batched teacher forcing and a synthetic endpoint for tests.
 
 ## Established benchmarking
+
+The [frozen verifier](docs/mirrors.md) uses [pip install](https://pip.pypa.io/en/stable/cli/pip_install/) and the [pip installation report](https://pip.pypa.io/en/stable/reference/installation-report/) in a separate container. The [wheel generator](examples/make_mirror.py), synthetic task and package contents are original.
 
 These independent projects informed the benchmark integrations. They run outside the LLM Analysis Python environment. No installed application files are changed.
 

@@ -252,6 +252,48 @@ def total(
     groups.add(point, {"benchmark_score": score, "cost_per_solved": cost(a, b)}, evidence, detail)
 
 
+def dependency_warnings(name: str, reports: list[BenchmarkReport]) -> list[Json]:
+    """Explain exclusions even when only the grading package set changed."""
+    by_task: dict[str, dict[str, list[Json]]] = defaultdict(lambda: defaultdict(list))
+    mirrored = set()
+    for report in reports:
+        if name not in report.benchmarks:
+            continue
+        for job in report.benchmarks[name].jobs:
+            mirror = job.conditions.get("environment", {}).get("mirror")
+            if mirror:
+                mirrored.add(job.task)
+            resolutions: list[tuple[str | None, Json | None]] = [
+                (a.id, {k: v for k, v in a.verifier_resolution.items() if k != "report_sha256"})
+                for a in job.attempts
+                if a.verifier_resolution
+            ]
+            if not resolutions:
+                resolutions = [(None, None)]
+            for attempt, observed in resolutions:
+                by_task[job.task][digest([mirror, observed])].append(
+                    {
+                        "run": report.measurement.id,
+                        "job": job.job_id,
+                        "attempt": attempt,
+                        "mirror": mirror,
+                        "observed": observed,
+                    }
+                )
+    return [
+        {
+            "reason": "different_verifier_dependencies",
+            "role": "verifier",
+            "task": task,
+            "variants": [
+                {"identity": key, "evidence": by_task[task][key]} for key in sorted(by_task[task])
+            ],
+        }
+        for task in sorted(mirrored)
+        if len(by_task[task]) > 1
+    ]
+
+
 def benchmark(
     groups: Groups,
     name: str,
@@ -273,7 +315,7 @@ def benchmark(
     point = {"family": "benchmark", "scenario": name, "scope": "matched_questions"}
     variants: dict[tuple[str, str], int] = Counter(k[:2] for k in before)
     totals: Counter[str] = Counter()
-    warnings: list[Json] = []
+    warnings = dependency_warnings(name, [baseline, candidate, *calibrations])
     for report in [baseline, candidate, *calibrations]:
         if name not in report.benchmarks:
             continue

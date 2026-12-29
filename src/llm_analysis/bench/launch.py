@@ -6,7 +6,7 @@ from typing import Any
 
 from ..execution import Work
 from ..files import IntegrityError, Invalid, digest, write_json
-from . import compose, enclave, host, images, loca, snapshots
+from . import compose, enclave, host, images, loca, mirror, snapshots
 from .models import Locked, Unit, checked_path
 from .qualification import Qualification, check_software, native_limits
 from .relay import compatible, requires_model
@@ -92,6 +92,8 @@ def prepare(
     snapshots.unpack(
         runtime.datasets.location(m.dataset), scratch / "data", prefix=prefix, max_bytes=m.bytes
     )
+    if m.recipe.verifier_repository:
+        mirror.materialize(runtime.datasets.location(m.dataset), scratch, m, unit)
     args, evidence = command(work, locked, unit, venv, scratch)
     write_json(
         work.native / "launch.json",

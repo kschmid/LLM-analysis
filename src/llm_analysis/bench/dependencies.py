@@ -37,3 +37,14 @@ def require_adapter(recipe: Recipe) -> None:
         dockerfile_tools(recipe.definition.provider)
     if recipe.harbor:
         task_writer()
+    if recipe.verifier_repository:
+        try:
+            from packaging.requirements import Requirement
+            from packaging.utils import parse_wheel_filename
+
+            if not callable(Requirement) or not callable(parse_wheel_filename):
+                raise ImportError
+        except Exception:
+            raise Invalid(
+                "Missing packaging. Install llm-analysis[harbor] on this worker"
+            ) from None

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "llm-analysis"
-version = "0.7.3"
+version = "0.8.0"
 description = "Local-first scheduling and evidence storage for LLM measurements"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,15 +13,15 @@ dependencies = ["pydantic>=2.12,<3", "PyYAML>=6,<7", "psutil>=6,<8", "httpx>=0.2
 [project.optional-dependencies]
 tokenizer = ["tokenizers>=0.21,<1"]
 evalscope = ["dockerfile-parse>=2,<3"]
-harbor = ["dockerfile-parse>=2,<3", "tomli-w>=1,<2"]
-bench = ["dockerfile-parse>=2,<3", "tomli-w>=1,<2"]
+harbor = ["dockerfile-parse>=2,<3", "tomli-w>=1,<2", "packaging>=24,<27"]
+bench = ["dockerfile-parse>=2,<3", "tomli-w>=1,<2", "packaging>=24,<27"]
 
 [project.scripts]
 llm-analysis = "llm_analysis.cli:main"
 
 [dependency-groups]
 dev = [
-  "dockerfile-parse>=2,<3", "tomli-w>=1,<2",
+  "dockerfile-parse>=2,<3", "tomli-w>=1,<2", "packaging>=24,<27",
   "pytest>=8", "pytest-cov>=5", "ruff>=0.12", "mypy>=1.15",
   "types-PyYAML", "types-psutil", "jsonschema>=4.21", "build>=1.2",
 ]

@@ -583,7 +583,7 @@ wheels = [
 
 [[package]]
 name = "llm-analysis"
-version = "0.7.3"
+version = "0.8.0"
 source = { editable = "." }
 dependencies = [
     { name = "h11" },
@@ -596,6 +596,7 @@ dependencies = [
 [package.optional-dependencies]
 bench = [
     { name = "dockerfile-parse" },
+    { name = "packaging" },
     { name = "tomli-w" },
 ]
 evalscope = [
@@ -603,6 +604,7 @@ evalscope = [
 ]
 harbor = [
     { name = "dockerfile-parse" },
+    { name = "packaging" },
     { name = "tomli-w" },
 ]
 tokenizer = [
@@ -615,6 +617,7 @@ dev = [
     { name = "dockerfile-parse" },
     { name = "jsonschema" },
     { name = "mypy" },
+    { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "ruff" },
@@ -630,6 +633,8 @@ requires-dist = [
     { name = "dockerfile-parse", marker = "extra == 'harbor'", specifier = ">=2,<3" },
     { name = "h11", specifier = ">=0.16,<1" },
     { name = "httpx", specifier = ">=0.27,<1" },
+    { name = "packaging", marker = "extra == 'bench'", specifier = ">=24,<27" },
+    { name = "packaging", marker = "extra == 'harbor'", specifier = ">=24,<27" },
     { name = "psutil", specifier = ">=6,<8" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
@@ -645,6 +650,7 @@ dev = [
     { name = "dockerfile-parse", specifier = ">=2,<3" },
     { name = "jsonschema", specifier = ">=4.21" },
     { name = "mypy", specifier = ">=1.15" },
+    { name = "packaging", specifier = ">=24,<27" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-cov", specifier = ">=5" },
     { name = "ruff", specifier = ">=0.12" },

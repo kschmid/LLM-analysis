@@ -134,6 +134,7 @@ def trial(entry: Selection, receipt: Receipt, index: Json) -> Attempt:
         tool_calls=index.get("aggregation", {}).get("tool_calls"),
         network=index.get("network", {}),
         runtime_dependencies=index.get("runtime_dependencies", {}),
+        verifier_resolution=index.get("verifier_resolution"),
         calls=calls,
         faults=usage.get("faults", []),
     )
@@ -345,6 +346,10 @@ def observe_grades(
                     "network": attempt.network,
                     "runtime_dependencies": attempt.runtime_dependencies,
                 }
+                if attempt.verifier_resolution:
+                    environment["verifier_resolution"] = {
+                        k: v for k, v in attempt.verifier_resolution.items() if k != "report_sha256"
+                    }
             environment.update(
                 settings_for_item(
                     calls,

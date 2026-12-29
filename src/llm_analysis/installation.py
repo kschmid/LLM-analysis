@@ -117,6 +117,13 @@ class Workspace:
             }
         if env.verifier_mirror:
             data["mirror"] = self.environments.mirrors[env.verifier_mirror].model_dump()
+            if name in self.prepared:
+                recipe = self.prepared[name][0].manifest.recipe
+                if recipe.verifier_repository:
+                    data["mirror"]["inventory_sha256"] = digest(
+                        recipe.verifier_repository.model_dump()
+                    )
+                    data["mirror"]["permission"] = recipe.changes["verifier_mirror"]
         return data
 
 
@@ -223,6 +230,12 @@ def load_workspace(path: Path) -> Workspace:
         native[key] = (saved, venv)
         definitions[key] = recipe.definition
         suites[key] = suite(saved)
+        if recipe.verifier_repository:
+            mirror = recipe.environment.verifier_mirror
+            assert mirror
+            repo = recipe.verifier_repository.repository
+            if environments.mirrors.setdefault(mirror, repo) != repo:
+                raise Invalid(f"Repository differs from the prepared snapshot for {key}")
         environments.benchmarks[key] = recipe.environment
     reviews = {}
     if config.capacity_reviews:

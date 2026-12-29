@@ -5,7 +5,17 @@ from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
-from ..config import Definition, Environment, Name, Positive, Schema, Text, Versioned, check_url
+from ..config import (
+    Definition,
+    Environment,
+    Mirror,
+    Name,
+    Positive,
+    Schema,
+    Text,
+    Versioned,
+    check_url,
+)
 from ..files import Invalid, digest
 from ..protocols import SHA, DatasetRef, ImageRef, Task
 
@@ -228,6 +238,28 @@ class EvalScope(Schema):
         return self
 
 
+class WheelRepository(Schema):
+    """A local snapshot carried in the same immutable dataset as the tasks."""
+
+    repository: Mirror
+    directory: Name
+    wheels: dict[Text, SHA] = Field(min_length=1)
+    requested: dict[Name, list[Name]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        if any(
+            not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*[.]whl", name) for name in self.wheels
+        ):
+            raise ValueError("use wheel filenames without paths")
+        for requirements in self.requested.values():
+            if not requirements or len(
+                {re.sub(r"[-_.]+", "-", r.lower()) for r in requirements}
+            ) != len(requirements):
+                raise ValueError("specify each requested distribution exactly once per task")
+        return self
+
+
 class Recipe(Versioned):
     definition: Definition
     environment: Environment
@@ -238,6 +270,9 @@ class Recipe(Versioned):
     harbor: Harbor | None = None
     evalscope: EvalScope | None = None
     changes: dict[Text, Text] = Field(default_factory=dict)
+    verifier_repository: WheelRepository | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
@@ -274,7 +309,20 @@ class Recipe(Versioned):
             )
         ) and not self.changes:
             raise ValueError("document native overrides in changes")
-        if self.environment.verifier_mirror or "dependency_mirror" in roles.values():
+        if (
+            self.environment.verifier_mirror
+            or self.verifier_repository
+            or "dependency_mirror" in roles.values()
+        ) and not (
+            self.harbor
+            and self.harbor.local_protocol
+            and not self.source.harbor
+            and self.environment.verifier_mirror
+            and self.verifier_repository
+            and roles.get("verifier") == "dependency_mirror"
+            and roles.get("agent") != "dependency_mirror"
+            and self.changes.get("verifier_mirror")
+        ):
             raise ValueError("an unverified mirror cannot replace the published verifier network")
         return self
 
@@ -341,7 +389,16 @@ class Manifest(Versioned):
             raise ValueError("dataset revision mismatch")
         if any(image.platform != self.recipe.platform for image in self.images.values()):
             raise ValueError("wrong image platform")
+        repo = self.recipe.verifier_repository
+        if repo and set(repo.requested) != set(self.units):
+            raise ValueError("mirror task roster differs from the prepared tasks")
         for name, unit in self.units.items():
+            if repo:
+                from .wheelhouse import validate_plan
+
+                validate_plan(unit, repo)
+            elif "wheelhouse" in unit.network.get("verifier", {}):
+                raise ValueError("unexpected verifier package inventory")
             if name != unit.task.id or set(unit.images.values()).difference(self.images):
                 raise ValueError("invalid native unit references")
             if self.recipe.harbor and (not unit.path or not unit.images):

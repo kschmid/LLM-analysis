@@ -26,7 +26,7 @@ from ..files import (
     write_json,
 )
 from ..monitoring import Activity
-from . import loca, network
+from . import loca, mirror, network
 from .models import Manifest, Unit
 from .namespace import pipe
 from .ownership import OWNER, ROLE, SLICE, Container, cpu_limit, object_info, started
@@ -137,6 +137,10 @@ class Guard:
                     raise Invalid("Unexpected bind outside private scratch")
             elif source:
                 object_info("volume", source, self.owner)
+        if self.manifest.recipe.verifier_repository:
+            mirror.configure(
+                self.root, self.manifest.recipe.verifier_repository, role, request, cfg
+            )
         labels = request.get("Labels") or {}
         if OWNER in labels or ROLE in labels:
             raise Invalid("Unexpected ownership labels")
@@ -244,6 +248,12 @@ class Guard:
                 raise Invalid("Global Docker operations are forbidden")
             obj = object_info("container", name, self.owner)
             role = obj["Config"]["Labels"][ROLE]
+            repo = self.manifest.recipe.verifier_repository
+            if repo and role == "verifier/main" and method == "POST":
+                if action == "start":
+                    mirror.attest(self.root, repo, self.unit, obj, self.store)
+                elif action == "exec":
+                    mirror.check_overrides(loads(body).get("Env") or [])
             if evidence is not None and (method == "DELETE" or action in ("stop", "kill")):
                 evidence["container"] = obj["Id"]
             if (

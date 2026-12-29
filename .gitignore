@@ -84,3 +84,5 @@ dist/
 !/examples/init-set.yaml
 !/examples/policies/benchmark.yaml
 !/examples/capacity-review.yaml
+!/examples/make_mirror.py
+!/examples/mirror-recipe.yaml

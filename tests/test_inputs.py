@@ -16,6 +16,7 @@ INPUTS = {
     "installation": "installation",
     "capacity-review": "capacity-review",
     "harbor-recipe": "recipe",
+    "mirror-recipe": "recipe",
     "prepared-plan": "plan",
     "prepared-endpoint": "endpoint",
     "prepared-worker": "inventory",

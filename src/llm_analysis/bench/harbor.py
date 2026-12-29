@@ -8,6 +8,7 @@ from typing import Any
 from ..config import Component, Requirements, WorkerRequirements
 from ..files import Invalid, digest, loads, write_json
 from ..protocols import Task
+from . import wheelhouse
 from .compose import components
 from .evalscope import BASE_URL, MODEL
 from .host import external, native_arch, probe
@@ -260,6 +261,12 @@ def inventory(
         raise Invalid("No native task definitions")
     if release:
         check_release(release, entries)
+    repo = recipe.verifier_repository
+    plans = {}
+    if repo:
+        if set(repo.requested) != set(entries):
+            raise Invalid("Declare requested verifier packages for exactly the selected tasks")
+        plans = wheelhouse.resolve(stage / "data" / repo.directory, repo)
     units = {}
     auxiliary: dict[str, str] = {}
     for name, info in entries.items():
@@ -280,6 +287,9 @@ def inventory(
             if settings.get("mcp_servers"):
                 raise Invalid("External MCP services require their own dependency inventory")
         policies = network(info, recipe, version)
+        if repo:
+            wheelhouse.allowed(path, info, policies["verifier"], repo)
+            policies["verifier"]["wheelhouse"] = plans[name].model_dump()
         restricted = {
             k: v["mode"] != "public" or v["setup"]["network_mode"] != "public"
             for k, v in policies.items()
@@ -302,7 +312,10 @@ def inventory(
                 separate["directory"],
                 images,
                 restricted["verifier"],
+                bool(repo),
             )
+            if repo and set(bindings) != {"verifier/main"}:
+                raise Invalid("A mirrored verifier requires one service")
             mapping.update(bindings)
         if any(restricted.values()):
             if not auxiliary:

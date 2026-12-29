@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from . import __version__, resource_log
 from .config import Name, Storage, Text, Versioned
+from .environments import environment
 from .files import (
     Conflict,
     IntegrityError,
@@ -492,6 +493,11 @@ def verify(folder: Path) -> Manifest:
         checksum.update(chunk)
     if checksum.hexdigest() != files["resources.csv"]:
         raise IntegrityError("Resource CSV differs from committed reservations or measurements")
+    if not re.fullmatch(r"0\.[0-7]\.\d+", manifest.core_version) and (
+        (folder / "environment.json").read_bytes()
+        != canonical(environment(folder, plan, live)) + b"\n"
+    ):
+        raise IntegrityError("Environment summary differs from committed evidence")
     if "items.csv" in files and (folder / "items.csv").read_bytes() != csv_bytes(
         ITEM_FIELDS, list(item_rows(folder, plan, live))
     ):
@@ -811,14 +817,6 @@ class Archive:
         original = store.plans / spec.id / "plan.json"
         checked(original, Resolved, live.spec_sha256)
         atomic_bytes(path / "plan.yaml", original.read_bytes())
-        write_json(
-            path / "environment.json",
-            {
-                "runtime": spec.submitted_with.model_dump(),
-                "executor": live.executor,
-                "protocols": {k: p.model_dump() for k, p in spec.protocols.items()},
-            },
-        )
         write_json(path / "status.json", live.model_dump())
         results: list[dict] = []
         resources: list[dict] = []
@@ -865,6 +863,7 @@ class Archive:
                 shutil.copytree(store.native(receipt.active), dest, symlinks=True)
                 if evidence_files(dest) != receipt.files:
                     raise IntegrityError("Native evidence changed during archival")
+        write_json(path / "environment.json", environment(path, spec, live))
         atomic_bytes(path / "results.csv", csv_bytes(RESULT_FIELDS, results))
         write_resources(path, resources, journals)
         items = list(item_rows(path, spec, live))

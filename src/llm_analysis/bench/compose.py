@@ -181,7 +181,13 @@ def sidecar_component(role: str, name: str, row: dict) -> Component:
 
 
 def components(
-    root: Path, role: str, info: dict, directory: str, images: Images, restricted: bool
+    root: Path,
+    role: str,
+    info: dict,
+    directory: str,
+    images: Images,
+    restricted: bool,
+    frozen_verifier: bool = False,
 ) -> tuple[list[Component], dict[str, str]]:
     if info.get("gpus") or info.get("tpu") or info["os"] != "linux":
         raise Invalid("The local CPU worker cannot satisfy this accelerator or OS requirement")
@@ -189,12 +195,20 @@ def components(
     mapping = {}
     parts = []
     rows = services(folder, info.get("docker_image"), images.stage)
+    if frozen_verifier:
+        from . import mirror
+
+        if set(rows) != {"main"}:
+            raise Invalid("A mirrored verifier requires one service")
+        mirror.check_service(rows["main"])
     for name, row in rows.items():
         if restricted and (folder / "docker-compose.yaml").is_file():
             spec = read_config(folder / "docker-compose.yaml").get("services", {}).get(name, {})
             if "networks" in spec:
                 raise Invalid("Cannot verify a separate network on a restricted service")
         key = service_image(folder, row, images)
+        if frozen_verifier and key in images.items:
+            mirror.check_image(images.items[key], optional=images.selection_only)
         mapping[role + "/" + name] = key
         if name == "main":
             limits = Limits(
