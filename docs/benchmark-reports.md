@@ -22,7 +22,7 @@ Begin with `benchmarks.NAME.totals` and `repetitions`. The denominator counts gr
 | Under review, pending or cancelled | Disclose the item and its state. Keep verified answers already obtained. |
 | Partial credit or native grade | Preserve the numeric credit on its original scale. |
 
-The `jobs` list links each requested task to its diagnostic attempts and items. An interruption can leave several verified answers in an incomplete batch. With no complete retry, keep the first verified grade per item. Conflicting partial grades require review. A complete verified retry supplies the native batch result. Earlier grades remain under `other_grades` and disagreements are flagged. An interrupted attempt never supplies an extra repetition. The archive retains original requests, framework reports and predictions.
+The `jobs` list links each requested task to its diagnostic attempts and items. An interruption can leave several verified answers in an incomplete batch. With no complete retry, keep the first verified grade per item. Conflicting partial grades require review. When only component scores disagree, retain the agreed primary grade. `metric_disagreements` lists the affected metrics. Their disputed values stay out of partial averages, with counts in `secondary.disputed_metrics`. A complete verified retry supplies the native batch result. Earlier grades remain under `other_grades` and disagreements are flagged. An interrupted attempt never supplies an extra repetition. The archive retains original requests, framework reports and predictions.
 
 ## Aggregation
 

@@ -7,11 +7,12 @@ from fractions import Fraction
 from typing import Literal
 
 from ..files import digest
+from ..item_evidence import BINARY, Item
 from ..protocols import BenchmarkAnalysis
 from .aggregate import exact_mean
 from .groups import Groups, Sample
 from .model import Json, Record
-from .outcomes import BINARY, Counts, Item, UnitResult
+from .outcomes import Counts, UnitResult
 from .records import Measurement
 from .report import BenchmarkReport, Section, assemble, settings
 
@@ -46,6 +47,11 @@ class Observation:
             "reused": self.job.reused,
             "selection": self.item.selection,
             "retry_disagreement": self.item.disagreement,
+            **(
+                {"metric_disagreements": self.item.metric_disagreements}
+                if self.item.metric_disagreements
+                else {}
+            ),
             "other_grades": [g.model_dump() for g in self.item.other_grades],
         }
 

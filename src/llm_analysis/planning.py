@@ -146,6 +146,11 @@ class Protocol(Schema):
     network: dict[str, Any]
     artifacts: Artifacts
 
+    @property
+    def prepared(self) -> bool:
+        """A third-party suite may name a harness without using our native integration."""
+        return "initialization" in self.network
+
 
 class Resolved(Versioned):
     id: Name

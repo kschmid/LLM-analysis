@@ -12,13 +12,13 @@ from test_native_execution import emit_evalscope, native, stage  # noqa: F401
 from llm_analysis.analysis.aggregate import tally
 from llm_analysis.analysis.evaluate import evaluate
 from llm_analysis.analysis.pairs import value
-from llm_analysis.analysis.parameters import sampling, settings_for_item
 from llm_analysis.analysis.records import Reader
 from llm_analysis.analysis.report import report, settings
 from llm_analysis.config import Plan
 from llm_analysis.execution import Outcome
 from llm_analysis.files import read_json, write_json
 from llm_analysis.protocols import Policy, Prices, Result
+from llm_analysis.request_parameters import sampling, settings_for_item
 
 
 def recover(case, *, cancel=False):
@@ -328,7 +328,7 @@ def test_canonical_evidence_and_selected_display_options(engine):
 )
 @pytest.mark.parametrize("single", [True, False])
 def test_length_termination_observed_per_question(scope, expected, single):
-    from llm_analysis.analysis.trials import attribution
+    from llm_analysis.item_evidence import attribution
 
     grade = Result(grade_validity="valid", score=0)
     calls = {

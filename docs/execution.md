@@ -52,7 +52,7 @@ Each native invocation needs a fresh working tree. Admission reserves the framew
 
 ## Reading the evidence
 
-- `results.csv` records scheduled attempts, including retries, valid zeros and references to prior observations. `items.csv` records native samples on attempts with an initialization record. A reused job links to its source run instead of generating extra sample observations.
+- `results.csv` records individual items, including retries, valid zeros and references to prior observations. `attempts.csv` records the batch verdict and token totals once per attempt. See [the table definitions](storage.md#read-results-and-attempts) for older runs.
 - `native/JOB/ATTEMPT/` contains the external application's output, a verified initialization manifest, bound settings, request journal and normalized index. For a single-turn EvalScope task, the adapter checks sample IDs, prepared inputs, targets and attributable requests before importing the official report. A Harbor grade requires its own trial identity and valid native reward. A missing aggregate stays unavailable.
 - `resources.csv` records [reservations, timed samples, peaks and gaps](resources.md) for the application, containers and trial files. `containers/` contains the raw cgroup series, including the enforcing ancestor and the child's own swap limit. OOM events invalidate memory calibration.
 - Use `llm-analysis verify local/archive/RUN_ID` before moving evidence or comparing it. The data directory can contain prompts, user content and outputs. Protect it as private application data.
@@ -67,7 +67,7 @@ Unsupported selections and modes need an explicit integration before their score
 
 Each SciCode verification script has to match both the upload and execution recorded by the Docker guard. Each problem runs in its own verifier. If a scheduler restart interrupts collection, the runner recreates missing prompt checks from the locked dataset, unmodified adapter and saved predictions. It makes no new model calls to finish collecting a grade.
 
-In a partial EvalScope run, `items.csv` can retain individual verified grades, including zero, when a later request failed. The job still has no aggregate score or reusable completion. An incomplete, disputed or truncated sample stays ungraded. Archive verification covers the original native files including any partial final lines.
+In a partial EvalScope run, `results.csv` can retain individual verified grades, including zero, when a later request failed. The job still has no aggregate score or reusable completion. An incomplete, disputed or truncated sample stays ungraded. Archive verification covers the original native files including any partial final lines.
 
 ## LOCA episodes
 

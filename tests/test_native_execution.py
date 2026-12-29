@@ -540,8 +540,8 @@ def test_deferred_reconciliation_checks_lease_and_releases_once(native):
             assert not engine.running and engine.issue() is None
             engine.archive.verify(pid)
             archive = engine.archive.folder(pid)
-            assert len((archive / "items.csv").read_text().splitlines()) == 5
-            assert len((archive / "results.csv").read_text().splitlines()) == 2
+            assert len((archive / "results.csv").read_text().splitlines()) == 5
+            assert len((archive / "attempts.csv").read_text().splitlines()) == 2
 
 
 def test_dedicated_runner_cost_is_per_process(native):
@@ -637,12 +637,12 @@ def test_valid_samples_without_report_are_preserved_individually(native):
     with make().ownership() as engine:
         archive = engine.archive.folder(pid)
         engine.archive.verify(pid)
-        with (archive / "items.csv").open() as stream:
+        with (archive / "results.csv").open() as stream:
             rows = list(csv.DictReader(stream))
         assert len(rows) == 4 and all(
             float(row["score"]) == 0 and row["grade_validity"] == "valid" for row in rows
         )
-        with (archive / "results.csv").open() as stream:
+        with (archive / "attempts.csv").open() as stream:
             row = next(csv.DictReader(stream))
         assert not row["score"] and row["grade_validity"] == "under_review"
         assert not engine.running and engine.issue() is None
@@ -773,7 +773,7 @@ def test_failed_episode_keeps_only_verified_rows(native, event):
             engine.control("cancel", pid)
         archive = engine.archive.folder(pid)
         engine.archive.verify(pid)
-        with (archive / "items.csv").open() as stream:
+        with (archive / "results.csv").open() as stream:
             rows = list(csv.DictReader(stream))
         assert len(rows) == 4
         assert {r["item_id"] for r in rows if r["grade_validity"] == "valid"} == {
@@ -786,7 +786,7 @@ def test_failed_episode_keeps_only_verified_rows(native, event):
                 assert row["score"] == ""
             else:
                 assert float(row["score"]) == 0.0
-        with (archive / "results.csv").open() as stream:
+        with (archive / "attempts.csv").open() as stream:
             result = next(csv.DictReader(stream))
         assert result["score"] == "" and result["grade_validity"] != "valid"
 

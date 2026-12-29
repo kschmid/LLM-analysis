@@ -324,7 +324,7 @@ def test_unsupported_archive_and_checksum(engine, tmp_path):
     ],
 )
 def test_published_limit_is_per_answer(request_id, grade, expected):
-    from llm_analysis.analysis.trials import attribution
+    from llm_analysis.item_evidence import attribution
 
     calls = {1: {"termination": "published_limit"}, 2: {"termination": "stop"}}
     official = Result(

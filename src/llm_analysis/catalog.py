@@ -1,20 +1,13 @@
 """The active scheduler's disposable archive index. Never authorize reuse from a CSV."""
 
 from collections.abc import Iterator
-from dataclasses import dataclass
 
 from .files import IntegrityError, digest, file_digest
 from .planning import Resolved
 from .state import Reuse
-from .storage import Archive, result_rows, run_executor
+from .storage import Archive, Tables, attempt_rows, result_rows, run_executor
 
 Key = tuple[str, int]
-
-
-@dataclass(frozen=True)
-class VerifiedRun:
-    manifest: str
-    results: str
 
 
 def requested(spec: Resolved) -> set[Key]:
@@ -34,15 +27,15 @@ class Catalog:
     def __init__(self, archive: Archive, executor: str):
         self.archive = archive
         self.executor = executor
-        self.runs: dict[str, VerifiedRun] = {}
+        self.runs: dict[str, Tables] = {}
         self.latest: dict[Key, Reuse] = {}
 
     def _record(self, run: str) -> None:
         folder = self.archive.folder(run)
         manifest = self.archive.verify(run)
-        self.runs[run] = VerifiedRun(digest(manifest.model_dump()), manifest.files["results.csv"])
+        self.runs[run] = Tables.from_run(manifest)
         if run_executor(folder, manifest) == self.executor:
-            for row in result_rows(folder, run, manifest.files["results.csv"]):
+            for row in attempt_rows(folder, run, self.runs[run]):
                 if row["status"] != "reused":
                     self.archive.remember(self.latest, row)
 
@@ -54,7 +47,7 @@ class Catalog:
             source = folder / "results.csv"
             if folder.is_symlink() or source.is_symlink() or file_digest(source) != record.results:
                 raise IntegrityError(f"Changed archive results in {run}")
-            for row in result_rows(folder, run, record.results):
+            for row in result_rows(folder, run, record):
                 if row["status"] != "reused":
                     yield row
 
@@ -91,7 +84,7 @@ class Catalog:
             folder = self.archive.folder(run)
             if run_executor(folder, manifest) != self.executor:
                 raise IntegrityError(f"Wrong executor in {run}")
-            for row in result_rows(folder, run, self.runs[run].results):
+            for row in attempt_rows(folder, run, self.runs[run]):
                 key = row["identity"], int(row["repetition"])
                 if row["status"] != "reused" and key in hits:
                     self.archive.remember(verified, row)

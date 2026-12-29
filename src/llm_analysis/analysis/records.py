@@ -71,7 +71,8 @@ class Selection:
             return f"{self.source.id}/native/{self.original.id}/{self.receipt.active.id}"
         if self.status.reused:
             return f"{self.status.reused.run_id}/attempts/{self.status.reused.attempt_id}.json"
-        return f"jobs/{self.job.id}"
+        assert self.source
+        return f"{self.source.id}/status.json#/jobs/{self.job.id}"
 
     @property
     def missing(self) -> str:

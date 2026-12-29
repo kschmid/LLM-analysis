@@ -3,9 +3,10 @@
 from typing import Any
 
 from ..files import digest, read_json
+from ..item_evidence import Item
 from .legacy import Legacy
 from .model import Json
-from .outcomes import Attempt, Item, UnitResult
+from .outcomes import Attempt, UnitResult
 from .probes import Probe, Series
 from .records import Measurement, Selection
 from .report import BenchmarkReport

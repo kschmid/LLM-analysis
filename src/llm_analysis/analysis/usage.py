@@ -4,9 +4,10 @@ from collections import Counter
 from fractions import Fraction
 from typing import Any
 
+from ..item_evidence import BINARY
 from ..protocols import Prices
 from .model import Json
-from .outcomes import BINARY, Attempt, UnitResult
+from .outcomes import Attempt, UnitResult
 
 
 def complete_sum(values: list[Any]) -> float | int | None:

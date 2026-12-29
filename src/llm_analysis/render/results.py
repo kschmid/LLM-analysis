@@ -2,9 +2,10 @@
 
 from typing import get_args
 
-from ..analysis.outcomes import Counts, Status
+from ..analysis.outcomes import Counts
 from ..analysis.report import BenchmarkReport, Section
 from ..analysis.selection import Group, QueryReport, Row
+from ..item_evidence import Status
 from .shell import (
     Entry,
     Page,

@@ -191,3 +191,13 @@ The isolated x86-64 Linux worker used unmodified Harbor 0.31.0 and pip 25.0.1. A
 The failure test deliberately supplied a wheel that pip could resolve but could not install. The incomplete operation left a full preliminary report and the test harness emitted a raw zero. In another trial the installer succeeded, the harness emitted one, and its receipt was missing. Both native rewards stayed on disk and neither entered the score. A minimal macOS installation verified all four Linux archives, including 1,098 files across five trials, and reproduced the Linux comparison byte for byte without the original host, Docker, the package parser or Harbor.
 
 The complete 1,640 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. On emulated ARM64 Linux, 430 selected tests passed. All six pip installation combinations, Ruff, mypy, schemas, guide checks, source distribution and installed wheel passed. A paused 0.7.3 plan resumed with both grades verified, and prior base and benchmark archives reproduced the expected decisions.
+
+## Individual results 0.8.1
+
+Four independent reviews checked [item and attempt storage](storage.md) against the archive, reporting and reuse requirements. The [regressions](../tests/test_item_results.py) cover disagreements between component scores, repeated measurements, incomplete native evidence, cancellation after an earlier failure and selections that never started. A disputed component no longer hides an agreed overall grade. An operator cancellation leaves the earlier attempt and its actual cause intact.
+
+The last review rebuilt 153 synthetic archives from ten versions. The scheduler and the standalone rebuild returned identical catalogs of 765 rows. All 682 original items matched their offline reports. The reviewer also verified 321 pointers to status records for work that never started.
+
+The separate Linux integration check used unmodified EvalScope 1.16.0 with eight synthetic questions. Two answers passed and six received valid zeros. The native and offline scores both came to 0.25. Reusing the result kept all eight references without another model call. On macOS, the installed wheel reconstructed a mixed collection of 68 archives, including the Linux results and earlier releases. All 124 original item grades matched the corresponding reports. Cold, warm and rebuilt catalogs agreed on all 170 rows.
+
+All 1,701 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. The ARM64 emulator passed 418 selected tests and 217 focused checks after the final pointer change. The installed wheel, source distribution, Ruff, mypy, schemas and documentation passed. The upgrade from 0.8.0 retained both grades including zero.

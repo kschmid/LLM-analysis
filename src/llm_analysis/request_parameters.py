@@ -1,9 +1,12 @@
 """Record the effective generation policy without copying prompts or outputs."""
 
-from ..bench.models import LIMIT_FIELDS
-from ..files import digest
-from ..roster import Roster
-from .model import Json
+from typing import Any
+
+from .bench.models import LIMIT_FIELDS
+from .files import digest
+from .roster import Roster
+
+Json = dict[str, Any]
 
 COLUMNS = {
     "seed",

@@ -343,7 +343,7 @@ def test_catalog_hit_cannot_change_the_projected_grade(engine, single):
         assert not engine.store.read().plans
 
 
-@pytest.mark.parametrize("filename", ["results.csv", "status.json"])
+@pytest.mark.parametrize("filename", ["results.csv", "attempts.csv", "status.json"])
 def test_transient_second_read_is_bound_to_verified_bytes(engine, single, monkeypatch, filename):
     import io
     from pathlib import Path
@@ -363,7 +363,7 @@ def test_transient_second_read_is_bound_to_verified_bytes(engine, single, monkey
             def substitute(path, *args, **kwargs):
                 if path == target:
                     # Changed bytes with the same parsed grade or status.
-                    return io.BytesIO(source + (b"\n" if filename == "results.csv" else b" "))
+                    return io.BytesIO(source + (b"\n" if filename.endswith(".csv") else b" "))
                 return normal(path, *args, **kwargs)
 
             monkeypatch.setattr(Path, "open", substitute)

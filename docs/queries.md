@@ -24,7 +24,7 @@ llm-analysis query --where family=performance --where warmup=false \
 - `--missing engine_version` selects rows with no recorded value. A missing value forms a separate null group. Explicit zero and false remain present. A field cannot be required and missing in the same query.
 - Each `--group-by` adds a key. Omitting it produces one overall group. Fields used only as filters remain in the rows. Unknown column names are errors. No matches give an empty selection and a null `overall`.
 - Inspect `columns` in the saved document for available names. Common fields include `model`, `model_revision`, `engine`, `engine_version`, `quantization`, `hardware`, `harness`, `harness_version`, `benchmark`, `revision`, `task`, `repetition`, `item`, `effort`, `context`, `unit`, `status` and `reused`. Nested fields include `system.deployment.serving_settings.gpu_count`, `generation.temperature`, `profile.retrieval.records` and `scope.layout.0`. Array indexes start at zero. Inside a field name, `~0` represents a tilde and `~1` a dot.
-- `--output` writes a new checksummed JSON file and prints a short summary. Use `--json` to print the full document as well. Without `--output` the full document goes to standard output. The existing `catalog` command rebuilds the global results CSV separately.
+- `--output` writes a new checksummed JSON file and prints a short summary. Use `--json` to print the full document as well. Without `--output` the full document goes to standard output. The `catalog` command separately rebuilds the [item CSV](storage.md#read-results-and-attempts) with each attempt visible.
 
 ## Interpreting a selection
 

@@ -5,10 +5,11 @@ from fractions import Fraction
 from typing import Literal, get_args
 
 from ..files import IntegrityError, digest
+from ..item_evidence import BINARY, GRADED, Item, Status
 from ..protocols import Prices, Report
 from ..roster import Roster
 from .model import Json
-from .outcomes import BINARY, GRADED, Counts, Item, Status, TrialSet, UnitResult
+from .outcomes import Counts, TrialSet, UnitResult
 from .statistics import Statistics, describe
 from .usage import operational
 
@@ -22,6 +23,14 @@ def secondary(inventory: Roster, jobs: list[UnitResult], items: list[Item]) -> J
     if duplicates := [it for it in items if it.other_grades]:
         data["items_with_prior_grades"] = len(duplicates)
         data["retry_disagreements"] = sum(i.disagreement for i in duplicates)
+        conflicts = Counter(
+            k
+            for item in duplicates
+            if item.selection != "complete"
+            for k in item.metric_disagreements
+        )
+        if conflicts:
+            data["disputed_metrics"] = dict(conflicts)
     if inventory.dataset == "scicode_verified":
         steps = [
             v
@@ -29,6 +38,7 @@ def secondary(inventory: Roster, jobs: list[UnitResult], items: list[Item]) -> J
             if j.status in GRADED
             for k, v in j.native.get("metrics", {}).items()
             if k != "main_problem"
+            and (j.selection == "complete" or k not in j.metric_disagreements)
         ]
         if steps:
             data.update(
@@ -49,7 +59,9 @@ def secondary(inventory: Roster, jobs: list[UnitResult], items: list[Item]) -> J
             vals = [
                 it.native["metrics"][key]
                 for it in items
-                if it.status in GRADED and key in it.native.get("metrics", {})
+                if it.status in GRADED
+                and key in it.native.get("metrics", {})
+                and (it.selection == "complete" or key not in it.metric_disagreements)
             ]
             if vals:
                 data[key] = {"mean": mean(vals), "denominator": len(vals)}

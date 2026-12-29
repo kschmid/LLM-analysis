@@ -10,8 +10,11 @@ import shutil
 import tempfile
 import threading
 from collections.abc import Generator, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+
+from pydantic import Field
 
 from . import __version__, resource_log
 from .config import Name, Storage, Text, Versioned
@@ -33,12 +36,15 @@ from .files import (
     sync_tree,
     write_json,
 )
+from .item_evidence import accepted_item, captured
+from .item_results import ATTEMPT_FIELDS, RESULT_FIELDS, project
 from .planning import Job, Resolved, new_id
-from .protocols import SHA, Result
+from .protocols import SHA
 from .state import (
     FINISHED,
     Incident,
     LivePlan,
+    Progress,
     Receipt,
     Reuse,
     StateStore,
@@ -48,43 +54,6 @@ from .state import (
 
 _csv_lock = threading.Lock()
 
-RESULT_FIELDS = [
-    "run_id",
-    "endpoint_id",
-    "model",
-    "model_revision",
-    "engine",
-    "engine_version",
-    "quantization",
-    "hardware",
-    "job_id",
-    "benchmark",
-    "revision",
-    "task",
-    "repetition",
-    "identity",
-    "reasoning_effort",
-    "attempt_id",
-    "status",
-    "grade_validity",
-    "score",
-    "category",
-    "reason",
-    "retry",
-    "started_at",
-    "finished_at",
-    "worker",
-    "input_tokens",
-    "output_tokens",
-    "cached_tokens",
-    "ttft_seconds",
-    "latency_seconds",
-    "stop_reason",
-    "measurements",
-    "evidence",
-    "source_run_id",
-    "source_job_id",
-]
 RESOURCE_FIELDS = [
     "job_id",
     "attempt_id",
@@ -124,6 +93,7 @@ RESOURCE_FIELDS += [key for key in resource_log.Reading.model_fields if key not 
 class Manifest(Versioned):
     run_id: Name
     core_version: Text
+    result_format: Literal["items-v1"] | None = Field(default=None, exclude_if=lambda s: s is None)
     spec_sha256: SHA
     status: Literal["completed", "cancelled", "incomplete"]
     started_at: Text
@@ -157,6 +127,28 @@ def _base_row(spec: Resolved, job: Job) -> dict[str, Any]:
         "repetition": job.repetition,
         "identity": job.identity,
         "reasoning_effort": job.generation.reasoning_effort,
+    }
+
+
+def _placeholder(spec: Resolved, job: Job, progress: Progress) -> dict:
+    if source := progress.reused:
+        return {
+            **_base_row(spec, job),
+            "status": "reused",
+            "identity": source.identity or job.identity,
+            "source_run_id": source.run_id,
+            "source_job_id": source.job_id,
+            "attempt_id": source.attempt_id,
+            "score": source.score,
+            "grade_validity": source.grade_validity,
+            "category": source.category,
+            "finished_at": source.finished_at,
+        }
+    return {
+        **_base_row(spec, job),
+        "status": progress.state,
+        "grade_validity": "ungraded",
+        "reason": progress.blocked,
     }
 
 
@@ -252,12 +244,16 @@ def resource_csv(
     path: Path, resources: list[dict], journals: set[tuple[str, str]], *, legacy: bool = False
 ) -> Iterator[bytes]:
     fields = RESOURCE_FIELDS[: RESOURCE_FIELDS.index("record_kind")] if legacy else RESOURCE_FIELDS
+    yield from chunks(fields, resource_rows(path, resources, journals), legacy=legacy)
+
+
+def chunks(fields: list[str], rows: Iterator[dict], *, legacy: bool = False) -> Iterator[bytes]:
     out = io.StringIO(newline="")
     writer = csv.DictWriter(
         out, fieldnames=fields, lineterminator="\n", extrasaction="ignore" if legacy else "raise"
     )
     writer.writeheader()
-    for row in resource_rows(path, resources, journals):
+    for row in rows:
         writer.writerow(row)
         if out.tell() >= 65536:
             yield out.getvalue().encode()
@@ -292,21 +288,8 @@ ITEM_FIELDS = [
 ]
 
 
-def accepted_item(grade: Result, index: dict, entry: dict) -> bool:
-    """One validity rule for the normalized CSV and offline benchmark analysis."""
-    return grade.complete or (
-        entry.get("grade_validity") == "valid"
-        and index.get("aggregation", {}).get("mode") == "missing"
-        and (
-            index["aggregation"].get("verified_items") is True
-            or grade.reason in ("missing_official_report", None)
-        )
-        and not index.get("validation")
-    )
-
-
 def item_rows(folder: Path, spec: Resolved, live: LivePlan) -> Iterator[dict[str, Any]]:
-    """One normalized row per requested native item. Reuse points to the source run."""
+    """Reproduce the compact secondary table written through version 0.8.0."""
     for job in spec.jobs:
         if "initialization" not in spec.protocols[job.benchmark].network:
             continue
@@ -363,8 +346,44 @@ def run_executor(folder: Path, manifest: Manifest) -> str:
     return LivePlan.model_validate(loads(data)).executor
 
 
-def result_rows(folder: Path, run: str, expected: str | None = None) -> Iterator[dict[str, str]]:
-    path = folder / "results.csv"
+@dataclass(frozen=True)
+class Tables:
+    """Only keep the hashes of sealed projections during scheduling."""
+
+    manifest: str
+    results: str
+    attempts: str | None = None
+
+    @classmethod
+    def from_run(cls, manifest: Manifest) -> "Tables":
+        return cls(
+            digest(manifest.model_dump()),
+            manifest.files["results.csv"],
+            manifest.files.get("attempts.csv"),
+        )
+
+
+def attempt_rows(folder: Path, run: str, tables: Tables) -> Iterator[dict[str, str]]:
+    filename = "attempts.csv" if tables.attempts else "results.csv"
+    yield from table_rows(folder / filename, run, tables.attempts or tables.results, ATTEMPT_FIELDS)
+
+
+def result_rows(folder: Path, run: str, tables: Tables) -> Iterator[dict[str, str]]:
+    if tables.attempts:
+        yield from table_rows(folder / "results.csv", run, tables.results, RESULT_FIELDS)
+        return
+    # Reconstruct the item view of historic runs from their sealed inputs.
+    # No migration files, endpoints or framework installation needed.
+    manifest = checked(folder / "manifest.json", Manifest)
+    if manifest.run_id != run or digest(manifest.model_dump()) != tables.manifest:
+        raise IntegrityError(f"Changed archive manifest in {run}")
+    spec = checked(folder / "plan.yaml", Resolved, manifest.spec_sha256)
+    live = LivePlan.model_validate(captured(folder / "status.json", manifest.files["status.json"]))
+    for row in project(folder, spec, live, attempt_rows(folder, run, tables), manifest.files):
+        yield {key: "" if row.get(key) is None else str(row[key]) for key in RESULT_FIELDS}
+
+
+def table_rows(path: Path, run: str, expected: str, fields: list[str]) -> Iterator[dict[str, str]]:
 
     # Bind the actual byte stream consumed by DictReader to the manifest. A
     # separate digest pass cannot detect a change confined to this read.
@@ -382,7 +401,7 @@ def result_rows(folder: Path, run: str, expected: str | None = None) -> Iterator
     file_size = path.stat().st_size
     with contextlib.closing(lines()) as stream:
         reader = csv.DictReader(stream, strict=True)
-        if reader.fieldnames != RESULT_FIELDS:
+        if reader.fieldnames != fields:
             raise IntegrityError(f"Unexpected result columns in {run}")
         while True:
             with _csv_lock:
@@ -421,6 +440,11 @@ def verify(folder: Path) -> Manifest:
         "resources.csv",
         "status.json",
     }
+    historic = bool(re.fullmatch(r"0\.(?:[0-7]\.\d+|8\.0)", manifest.core_version))
+    if historic != (manifest.result_format is None) or historic == ("attempts.csv" in files):
+        raise IntegrityError("Run version conflicts with result tables")
+    if not historic and "items.csv" in files:
+        raise IntegrityError("Unexpected legacy item table")
     if not required.issubset(files) or not (folder / "native").is_dir():
         raise IntegrityError("Incomplete run layout")
     plan = checked(folder / "plan.yaml", Resolved, manifest.spec_sha256)
@@ -437,7 +461,8 @@ def verify(folder: Path) -> Manifest:
         raise IntegrityError("Manifest conflicts with run records")
     if set(live.jobs) != {job.id for job in plan.jobs}:
         raise IntegrityError("Archive job list differs from the accepted plan")
-    expected = {}
+    expected: set[str] = set()
+    summaries: list[dict] = []
     resources: list[dict] = []
     journals: set[tuple[str, str]] = set()
     native = {k: v for k, v in files.items() if k.startswith("native/")}
@@ -445,6 +470,14 @@ def verify(folder: Path) -> Manifest:
     for job in plan.jobs:
         job_id = job.id
         progress = live.jobs[job_id]
+        if (
+            progress.active
+            or progress.state not in FINISHED
+            or (progress.reused and progress.attempts)
+        ):
+            raise IntegrityError("Invalid archived job state")
+        if not progress.attempts:
+            summaries.append(_placeholder(plan, job, progress))
         for ref in progress.attempts:
             receipt = checked(folder / "attempts" / f"{ref.id}.json", Receipt, ref.checksum)
             ref.verify_summary(receipt)
@@ -453,40 +486,40 @@ def verify(folder: Path) -> Manifest:
                 raise IntegrityError("Archived receipt belongs to a different attempt")
             if ref.id in expected:
                 raise IntegrityError("Repeated attempt ID")
-            identity = plan.effective_identity(
-                job, a.claim.context if a.claim.reserved_parallelism else None
-            )
-            _, observations = _rows(plan, job, receipt, ref.retry)
+            summary, observations = _rows(plan, job, receipt, ref.retry)
+            if (
+                historic
+                and re.fullmatch(r"0\.1\.[01]", manifest.core_version)
+                and receipt.result.measurements
+            ):
+                summary["measurements"] = canonical(receipt.result.measurements).decode()
+            summaries.append(summary)
             resources.extend(observations)
             if job.staging_mib and resource_log.FILE in receipt.files:
                 journals.add((job.id, ref.id))
-            expected[ref.id] = (
-                job_id,
-                receipt.result.grade_validity,
-                receipt.result.score,
-                identity,
-            )
+            expected.add(ref.id)
             prefix = f"native/{job_id}/{ref.id}/"
             if any(native.pop(prefix + key, None) != value for key, value in receipt.files.items()):
                 raise IntegrityError("Archived native evidence differs from the committed receipt")
     if native:
         raise IntegrityError("Unreferenced native evidence")
-    for row in result_rows(folder, plan.id, manifest.files["results.csv"]):
-        if row["status"] == "reused" or not row["attempt_id"]:
-            continue
-        try:
-            score = float(row["score"]) if row["score"] else None
-        except ValueError:
-            raise IntegrityError("Malformed grade in results") from None
-        if expected.pop(row["attempt_id"], None) != (
-            row["job_id"],
-            row["grade_validity"],
-            score,
-            row["identity"],
-        ):
-            raise IntegrityError("Archive result differs from the committed receipt")
-    if expected:
-        raise IntegrityError("Missing attempt rows")
+    if {key for key in files if key.startswith("attempts/")} != {
+        f"attempts/{a}.json" for a in expected
+    }:
+        raise IntegrityError("Receipt set differs from archived attempts")
+    attempts = "results.csv" if historic else "attempts.csv"
+    if hashlib.sha256(csv_bytes(ATTEMPT_FIELDS, summaries)).hexdigest() != files[attempts]:
+        raise IntegrityError("Archive result differs from the committed receipt")
+    if not historic:
+        items = hashlib.sha256()
+        for block in chunks(RESULT_FIELDS, project(folder, plan, live, summaries, files)):
+            items.update(block)
+        if items.hexdigest() != files["results.csv"]:
+            raise IntegrityError("Item results differ from the committed evidence")
+        if (folder / "system.json").read_bytes() != canonical(
+            {"endpoint_id": plan.endpoint_id, **plan.system}
+        ) + b"\n":
+            raise IntegrityError("System identity differs from accepted plan")
     checksum = hashlib.sha256()
     legacy = bool(re.fullmatch(r"0\.(?:[0-6]\.\d+|7\.[012])", manifest.core_version))
     for chunk in resource_csv(folder, resources, journals, legacy=legacy):
@@ -710,7 +743,7 @@ class Archive:
             manifest = self.verify(folder.name)
             if executor and run_executor(folder, manifest) != executor:
                 continue
-            for row in result_rows(folder, folder.name, manifest.files["results.csv"]):
+            for row in attempt_rows(folder, folder.name, Tables.from_run(manifest)):
                 if row["status"] != "reused":
                     yield row
 
@@ -752,8 +785,16 @@ class Archive:
                 category=row["category"] or None,
             )
 
+    def results(self) -> Iterator[dict[str, str]]:
+        """Item observations, excluding references to previously recorded observations."""
+        for folder in self.runs():
+            manifest = self.verify(folder.name)
+            for row in result_rows(folder, folder.name, Tables.from_run(manifest)):
+                if row["status"] != "reused":
+                    yield row
+
     def rebuild(self) -> int:
-        return self.write_catalog(self.rows())
+        return self.write_catalog(self.results())
 
     def write_catalog(self, rows: Iterator[dict[str, str]]) -> int:
         """Serialize writers and leave the prior view intact on any read failure."""
@@ -819,37 +860,15 @@ class Archive:
         atomic_bytes(path / "plan.yaml", original.read_bytes())
         write_json(path / "status.json", live.model_dump())
         results: list[dict] = []
+        initializations: dict[str, str] = {}
         resources: list[dict] = []
         journals: set[tuple[str, str]] = set()
         for job in spec.jobs:
             progress = live.jobs[job.id]
             if progress.active or progress.state not in FINISHED:
                 raise IntegrityError("Cannot archive unfinished work")
-            if progress.reused:
-                source = progress.reused
-                results.append(
-                    {
-                        **_base_row(spec, job),
-                        "status": "reused",
-                        "identity": source.identity or job.identity,
-                        "source_run_id": source.run_id,
-                        "source_job_id": source.job_id,
-                        "attempt_id": source.attempt_id,
-                        "score": source.score,
-                        "grade_validity": source.grade_validity,
-                        "category": source.category,
-                        "finished_at": source.finished_at,
-                    }
-                )
-            elif not progress.attempts:
-                results.append(
-                    {
-                        **_base_row(spec, job),
-                        "status": progress.state,
-                        "grade_validity": "ungraded",
-                        "reason": progress.blocked,
-                    }
-                )
+            if not progress.attempts:
+                results.append(_placeholder(spec, job, progress))
             for ref in progress.attempts:
                 receipt = store.load_receipt(live.id, job.id, ref.id, ref.checksum)
                 row, samples = _rows(spec, job, receipt, ref.retry)
@@ -857,6 +876,8 @@ class Archive:
                 resources.extend(samples)
                 if job.staging_mib and resource_log.FILE in receipt.files:
                     journals.add((job.id, ref.id))
+                if sha := receipt.files.get("initialization.json"):
+                    initializations[row["evidence"] + "/initialization.json"] = sha
                 source_file = store.receipt_path(live.id, job.id, ref.id)
                 atomic_bytes(path / "attempts" / f"{ref.id}.json", source_file.read_bytes())
                 dest = path / row["evidence"]
@@ -864,11 +885,12 @@ class Archive:
                 if evidence_files(dest) != receipt.files:
                     raise IntegrityError("Native evidence changed during archival")
         write_json(path / "environment.json", environment(path, spec, live))
-        atomic_bytes(path / "results.csv", csv_bytes(RESULT_FIELDS, results))
+        atomic_bytes(path / "attempts.csv", csv_bytes(ATTEMPT_FIELDS, results))
+        with atomic_file(path / "results.csv") as raw:
+            raw.writelines(
+                chunks(RESULT_FIELDS, project(path, spec, live, results, initializations))
+            )
         write_resources(path, resources, journals)
-        items = list(item_rows(path, spec, live))
-        if items:
-            atomic_bytes(path / "items.csv", csv_bytes(ITEM_FIELDS, items))
         manifest = Manifest.model_validate(
             {
                 "run_id": live.id,
@@ -876,6 +898,7 @@ class Archive:
                 "started_at": live.started_at,
                 "finished_at": live.finished_at,
                 "core_version": __version__,
+                "result_format": "items-v1",
                 "spec_sha256": live.spec_sha256,
                 "files": evidence_files(path),
                 "artifacts": {k: v.artifacts.model_dump() for k, v in spec.protocols.items()},

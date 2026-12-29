@@ -323,6 +323,7 @@ archive/RUN_ID/
   environment.json
   resources.csv
   results.csv
+  attempts.csv
   native/
 results.csv
 analysis/
@@ -339,6 +340,7 @@ Preserve the framework's original output tree under `native/`, with distinct pat
 | `plan.yaml` | Resolved plan, original selection, protocol, effective settings, budgets and repetitions. |
 | `environment.json` | Framework and adapter versions, task and scorer revisions, image identities by role, network policies and observed dependency changes. |
 | `resources.csv` | Timestamped samples by job, attempt and phase, including actual concurrency, reservations, usage and pressure. |
+| `attempts.csv` | One row per attempt with the job verdict, aggregate usage and measurement references. Keep these totals separate from sample rows. |
 | `results.csv` | One row per item and attempt with run, plan, job, repetition and attempt IDs, timing, outcome, grade validity, score, retry or interruption reason and native evidence path. |
 
 Persist evidence incrementally for recovery. Verify checksums before publishing an immutable archive, including partial and cancelled runs. Keep missing grades distinct from valid zeros. Record any later correction separately. Rebuild the global `results.csv` from verified run records and replace it atomically. Rebuilding the catalog must preserve attempt identities and avoid counting retries as extra repetitions.

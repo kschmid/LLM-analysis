@@ -5,56 +5,10 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from ..config import Count, Name, Positive, Quantity, Schema, Text
+from ..item_evidence import GRADED, Item
 from ..protocols import SHA
 from ..roster import Roster
 from .model import Json
-
-Status = Literal[
-    "correct",
-    "incorrect",
-    "counted_failure",
-    "excluded_error",
-    "pending",
-    "cancelled",
-    "under_review",
-    "partial_credit",
-    "native_grade",
-]
-GRADED = {"correct", "incorrect", "counted_failure", "partial_credit", "native_grade"}
-BINARY = {"correct", "incorrect", "counted_failure"}
-
-
-class Grade(Schema):
-    attempt_id: Name | None
-    conditions: Json
-    id: Text
-    fingerprint: SHA
-    metric: Text | None
-    status: Status
-    score: float | None
-    reason: Text | None = None
-    category: Name | None = None
-    evidence: Text
-    request: int | str | list[int] | None = None
-    native: Json = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def consistent(self) -> Self:
-        if (self.status in GRADED) != (self.score is not None):
-            raise ValueError("Grades require an available score")
-        if self.status == "correct" and self.score != 1:
-            raise ValueError("Incorrect success credit")
-        if self.status in ("incorrect", "counted_failure") and self.score != 0:
-            raise ValueError("Incorrect zero credit")
-        if self.status == "partial_credit" and not (self.score is not None and 0 < self.score < 1):
-            raise ValueError("Invalid partial credit")
-        return self
-
-
-class Item(Grade):
-    selection: Literal["complete", "first_verified", "unresolved", "missing"]
-    other_grades: list[Grade] = Field(default_factory=list)
-    disagreement: bool = False
 
 
 class Attempt(Schema):
