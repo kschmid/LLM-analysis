@@ -13,6 +13,7 @@ import httpx
 
 from .config import EndpointProfile, Generation, Interface
 from .files import Invalid, canonical, loads, now
+from .monitoring import Activity
 
 Json = dict[str, Any]
 
@@ -72,12 +73,12 @@ class Reply:
             if type(value) is int and value >= 0:
                 setattr(self, key, value)
         timings = data.get("timings") or {}
-        self.prefill_tokens_per_second = (
-            number(timings.get("prompt_per_second")) or self.prefill_tokens_per_second
-        )
-        self.decode_tokens_per_second = (
-            number(timings.get("predicted_per_second")) or self.decode_tokens_per_second
-        )
+        prompt_rate = number(timings.get("prompt_per_second"))
+        decode_rate = number(timings.get("predicted_per_second"))
+        if prompt_rate is not None:
+            self.prefill_tokens_per_second = prompt_rate
+        if decode_rate is not None:
+            self.decode_tokens_per_second = decode_rate
         choices = data.get("choices") or []
         if not choices:
             return
@@ -176,7 +177,9 @@ class Connection:
         timeout: int | None,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        activity: Activity | None = None,
     ):
+        self.activity = activity
         self.profile = profile
         self.options = profile.interface or Interface()
         self.timeout = timeout
@@ -319,6 +322,8 @@ class Connection:
                 }
             )
         start = time.perf_counter()
+        if self.activity:
+            self.activity.start(self.timeout)
         try:
             async with (
                 asyncio.timeout(self.timeout),
@@ -343,6 +348,8 @@ class Connection:
                             break
                         if value:
                             packet = self.parse(value.encode())
+                            if self.activity:
+                                self.activity.mark(source="client")
                             reply.add(packet, time.perf_counter() - start, streaming=True)
                             if stream_packet and not reply.error:
                                 self._guard_packet(packet, tails)
@@ -364,6 +371,11 @@ class Connection:
             OverflowError,
         ):
             reply.error = "malformed_response"
+        finally:
+            if self.activity:
+                self.activity.end(
+                    reply.generated_tokens if reply.finish and not reply.error else None
+                )
         if self._secret and self._echoed_stream(reply):
             reply = Reply(status=reply.status, error="sensitive_response_discarded")
         reply.finish_timing(time.perf_counter() - start)

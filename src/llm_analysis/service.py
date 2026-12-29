@@ -25,7 +25,7 @@ from .installation import Workspace
 from .protocols import Result
 from .scheduler import Scheduler
 from .state import Active
-from .status import status
+from .status import archived_status, status
 
 MAX_COMMAND = 8 * 1024 * 1024
 
@@ -121,22 +121,42 @@ class SchedulerService:
 
     async def client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         response: dict[str, Any]
+        inspecting = False
         try:
             raw = await asyncio.wait_for(reader.readline(), timeout=10)
             req = validate(Request, loads(raw))
-            response = {"result": self.handle(req)}
+            inspecting = req.action == "status"
+            if (
+                inspecting
+                and req.target
+                and req.target not in self.engine.plans
+                and req.target not in self.engine.jobs
+            ):
+                # Verifying a completed run can read gigabytes. Keep that I/O off
+                # the inference loop and never pass live scheduler state to the thread.
+                response = {
+                    "result": await asyncio.to_thread(
+                        archived_status, self.engine.archive, req.target
+                    )
+                }
+            else:
+                response = {"result": self.handle(req)}
         except (CoreError, ValueError, TimeoutError, OSError) as exc:
             message = str(exc) if isinstance(exc, CoreError) else type(exc).__name__
             response = {"error": message, "conflict": isinstance(exc, Conflict)}
             if self.engine.poisoned:
                 self.wake.set()
         except Exception:
-            self.engine.poisoned = True
-            self.wake.set()
-            raise
+            if not inspecting:
+                self.engine.poisoned = True
+                self.wake.set()
+                raise
+            response = {"error": "Could not read the status snapshot"}
         try:
             writer.write(canonical(response) + b"\n")
             await writer.drain()
+        except ConnectionError:
+            pass
         finally:
             writer.close()
             with contextlib.suppress(ConnectionError):
@@ -200,6 +220,8 @@ class SchedulerService:
             self.engine.reconcile()
             if self.stopping and not self.pending:
                 return
+            if self.engine.draining:
+                self.engine.samples()
             while not self.engine.draining:
                 work = self.engine.issue()
                 if work is None:
@@ -231,7 +253,7 @@ class SchedulerService:
             if ready:
                 ready.set()
             try:
-                async with server:
+                async with server, self.engine.monitors.sampling():
                     await self._loop()
             finally:
                 if signals:

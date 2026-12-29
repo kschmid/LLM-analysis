@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlsplit
 import h11
 
 from ..files import IntegrityError, Invalid, canonical, file_digest, loads, mkdir, now, write_json
+from ..monitoring import Activity
 from . import loca, network
 from .models import Manifest, Unit
 from .namespace import pipe
@@ -32,6 +33,7 @@ def split(target: bytes) -> str:
 
 class Guard:
     def __init__(self, owner: str, root: Path, store: Path, manifest: Manifest, unit: Unit):
+        self.activity: Activity | None = None
         self.owner = owner
         self.root = root.resolve()
         self.store = store
@@ -423,6 +425,8 @@ class Guard:
                 )
                 self.sample(container)
                 self.containers[container.id] = container
+                if self.activity and container.role.split("/")[0] in ("agent", "verifier"):
+                    self.activity.mark(container.role.split("/")[0], "container")
             inspecting = (
                 self.manifest.recipe.evalscope is not None
                 and self.manifest.recipe.evalscope.dataset == loca.NAME

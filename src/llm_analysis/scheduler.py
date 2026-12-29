@@ -8,9 +8,11 @@ from typing import Literal
 from .admission import Preview, candidates, forecast, placements, preview
 from .artifacts import DatasetCache
 from .config import Plan
+from .estimates import Durations
 from .execution import Outcome, Recover, Usage, Work
 from .files import Conflict, IntegrityError, Invalid, digest, mkdir, now
 from .installation import Workspace
+from .monitoring import Activity, Monitors
 from .planning import Job, Resolved, new_id, resolve, validate_resume
 from .protocols import Result
 from .resources import Observation, Reservation, Sample, learn, zero
@@ -54,6 +56,10 @@ class Scheduler:
         self.store = StateStore(root / workspace.storage.scheduler_state)
         self.archive = Archive(root, workspace.storage)
         self.datasets = DatasetCache(root / workspace.storage.datasets.store)
+        self.monitors = Monitors(workspace.endpoints, offline=workspace.fixtures is not None)
+        self.activity: dict[str, Activity] = {}
+        self.last_samples: dict[str, Sample] = {}
+        self.durations = Durations()
         self.usage = usage
         self.confirmed_stopped = confirmed_stopped
         self.executor = executor
@@ -78,7 +84,11 @@ class Scheduler:
             self.jobs.clear()
             if not self.store.current.exists():
                 self._save()
+            self.activity.clear()
+            self.last_samples.clear()
+            self.durations = Durations()
             self._recover()
+            self.durations.restore(self.archive, self.store, self.executor, self.plans, self.specs)
             yield self
 
     def _check(self) -> None:
@@ -280,6 +290,7 @@ class Scheduler:
                 samples[worker.id] = self.usage(worker)
             except (OSError, ValueError, TimeoutError):
                 samples[worker.id] = Sample(used=zero(), stale=True)
+        self.last_samples = samples
         return samples
 
     def issue(self) -> Work | None:
@@ -355,6 +366,7 @@ class Scheduler:
         progress.state = "running"
         progress.active = active
         self._save()
+        self.activity[active.id] = Activity(last_activity_at=active.started_at)
         return Work(
             job.model_copy(deep=True),
             spec.protocols[job.benchmark].model_copy(deep=True),
@@ -363,6 +375,7 @@ class Scheduler:
             active.model_copy(deep=True),
             len(progress.attempts) + 1,
             self.store.native(active),
+            self.activity[active.id],
         )
 
     def finish(self, active: Active, outcome: Outcome) -> bool:
@@ -456,6 +469,8 @@ class Scheduler:
             if prior is None or prior.at < success.at:
                 self.snapshot.latest_success[endpoint] = success
             self._resolve_incidents(endpoint, success)
+        self.activity.pop(active.id, None)
+        self.durations.add(spec, job, receipt)
         progress.active = None
         progress.blocked = None
         can_retry = (
@@ -483,6 +498,11 @@ class Scheduler:
             Completed(
                 id=active.id,
                 checksum=digest(receipt.model_dump()),
+                grade_validity=result.grade_validity,
+                reason=result.reason,
+                stop_requested=active.stop,
+                worker=active.claim.worker,
+                started_at=active.started_at,
                 category=result.category,
                 finished_at=receipt.finished_at,
                 retry=bool(can_retry and progress.state == "pending" and not interrupted_by_pause),
@@ -610,6 +630,7 @@ class Scheduler:
         except Exception:
             self.poisoned = True
             raise
+        self.durations.close(live.id)
         del self.specs[live.id]
         for job in spec.jobs:
             del self.jobs[job.id]

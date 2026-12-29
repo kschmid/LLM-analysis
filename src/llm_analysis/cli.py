@@ -19,6 +19,7 @@ from .execution import simulated_usage
 from .files import Conflict, CoreError, Invalid, load_config
 from .generation import RequestWindow
 from .installation import SCHEMAS, load_workspace
+from .monitoring import Reading
 from .planning import Job, Resolved
 from .protocols import Artifacts, Result
 from .resources import Observation
@@ -40,6 +41,7 @@ CONTRACTS: dict[str, type[Schema]] = {
     "snapshot": Snapshot,
     "plan-status": LivePlan,
     "request-window": RequestWindow,
+    "endpoint-reading": Reading,
 }
 
 
@@ -122,10 +124,27 @@ def _json(data: dict[str, Any]) -> None:
     print(json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True), flush=True)
 
 
+def _show_metrics(key: str, metrics: dict) -> None:
+    def value(name: str) -> str:
+        v = metrics[name]
+        return f"{v:.4g}" if v is not None else metrics["unavailable"][name]
+
+    print(
+        f"  {key}  {metrics['scope']}  {metrics['source'] or 'no adapter'}  "
+        f"{metrics['sampled_at'] or 'no sample'}  requests {value('active_requests')}  "
+        f"tokens/s {value('output_tokens_per_second')}  context fraction "
+        f"{value('context_utilization_fraction')}"
+        + (f"  {metrics['window_seconds']:.2f}s window" if metrics["window_seconds"] else "")
+    )
+
+
 def _show_status(data: dict[str, Any]) -> None:
     if "plans" in data:
         if not data["plans"]:
             print("No active plans")
+        for endpoint in data.get("endpoints", []):
+            if not endpoint["plan_id"]:
+                _show_metrics(endpoint["endpoint_id"], endpoint["telemetry"])
         for plan in data["plans"]:
             _show_status(plan)
     elif "jobs" in data:
@@ -133,10 +152,31 @@ def _show_status(data: dict[str, Any]) -> None:
         print(
             f"{data['plan_id']}  {data['endpoint_id']}  {data['state']}  "
             f"{counts['completed']}/{counts['total']} completed  {counts['running']} running  "
-            f"{counts['blocked']} blocked  {data['reused']} reused"
+            f"{counts['blocked']} blocked  {data['reused']} reused  {data['remaining']} remaining  "
+            f"{counts['incomplete']} incomplete  {counts['cancelled']} cancelled  {data['retries']} retries"
         )
         if data["blocker"]:
-            print("  Blocked:", data["blocker"])
+            print("  Blocked", data["blocker"])
+        if not data.get("finished_at"):
+            estimate = data["eta"]
+            bounds = estimate["remaining_seconds_range"]
+            if bounds:
+                print(
+                    f"  Estimated remaining {bounds[0]:.1f} to {bounds[1]:.1f}s"
+                    f" at {estimate['observed_at']}  {estimate['basis']}"
+                    f"  {estimate['samples']} samples  {estimate['observed_concurrent_jobs']} concurrent jobs"
+                )
+            else:
+                print("  ETA unknown", estimate["reason"])
+        for group in data["by_repetition"]:
+            print(
+                f"  {group['benchmark']}  repetition {group['repetition']}  "
+                f"{group['completed']}/{group['total']} completed  {group['running']} running  "
+                f"{group['blocked']} blocked  {group['incomplete']} incomplete  {group['cancelled']} cancelled"
+            )
+        if "items" not in data:
+            for reason in dict.fromkeys(b["reason"] for b in data["blockers"]):
+                print("  Waiting or incomplete", reason)
         for job in data.get("items", data.get("active_jobs", [])):
             _show_status(job)
     else:
@@ -147,10 +187,58 @@ def _show_status(data: dict[str, Any]) -> None:
         )
         if data.get("isolation_reason"):
             print(f"    Exclusive endpoint, one job ({data['isolation_reason']})")
-    for worker in data.get("workers", []):
+        if data.get("attempt_id"):
+            print(
+                f"    {data['attempt_id']}  attempt {data['attempt']}  {data['phase']}  "
+                f"{data.get('elapsed_seconds') or 0:.1f}s elapsed  "
+                f"last activity {data.get('last_activity_at')}"
+                + (
+                    f"  task limit {data['timeout_seconds']}s"
+                    if data.get("timeout_seconds") and not data.get("timeouts")
+                    else ""
+                )
+                + (
+                    f"  request limit {data['request_timeout_seconds']}s"
+                    if data.get("request_timeout_seconds") and not data.get("timeouts")
+                    else ""
+                )
+            )
+        if data.get("timeouts"):
+            print(
+                "    Limits in seconds",
+                ", ".join(f"{key} {sec:g}" for key, sec in data["timeouts"].items()),
+            )
+        for previous in data.get("history", []):
+            print(
+                f"    {previous['id']}  {previous['grade_validity']}  "
+                f"{previous['category'] or 'completed'}  {previous['reason'] or ''}  {previous['action']}"
+            )
+        if data.get("client"):
+            _show_metrics(" ", data["client"])
+        for name in ("log", "evidence"):
+            if data.get(name):
+                print("   ", name, data[name])
+    for event in data.get("incidents", []):
         print(
-            f"  {worker['id']}  available CPU {worker['cpu_vcpu']['available']}  "
-            f"RAM {worker['memory_mib']['available']} MiB  disk {worker['disk_mib']['available']} MiB"
+            f"  {event['attempt_id']}  {event['category']}  {event['status']}"
+            + (f"  {event['resolution']} at {event['resolved_at']}" if event["resolution"] else "")
+            + ("  review required" if event["action_required"] else "")
+        )
+    if data.get("action_required"):
+        print("    Operator review required")
+    if data.get("telemetry"):
+        _show_metrics(data["endpoint_id"], data["telemetry"])
+    for worker in data.get("workers", []):
+        fields = ["CPU", "RAM MiB", "disk MiB"]
+        display = []
+        for label, key in zip(fields, ("cpu_vcpu", "memory_mib", "disk_mib"), strict=True):
+            m = worker[key]
+            display.append(f"{label} {m['used']}/{m['reserved']}/{m['available']}")
+        print(
+            f"  {worker['id']}  used/reserved/available  "
+            + "  ".join(display)
+            + ("  stale" if worker["stale"] else "")
+            + ("  pressure" if worker["pressure"] else "")
         )
     sys.stdout.flush()
 

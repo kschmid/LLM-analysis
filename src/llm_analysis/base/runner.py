@@ -34,6 +34,7 @@ class BaseRunner:
         self.transport = transport
 
     async def __call__(self, work: Work) -> Outcome:
+        work.activity.mark("preparation")
         cfg = self.workspace.measurements
         if (
             not cfg
@@ -62,7 +63,13 @@ class BaseRunner:
         write_json(work.native / "corpus.json", corpus.model_dump(), replace=False)
         write_json(work.native / "system.json", work.profile.identity(), replace=False)
         write_json(work.native / "measurement.json", cfg.model_dump(), replace=False)
-        client = Connection(work.profile, cfg.request_timeout_seconds, transport=self.transport)
+        client = Connection(
+            work.profile,
+            cfg.request_timeout_seconds,
+            transport=self.transport,
+            activity=work.activity,
+        )
+        work.activity.mark("measurement")
         journal = Journal(work.native, client, codec)
         verified: list[Point] = []
         uncertainties: list[str] = []
@@ -87,6 +94,7 @@ class BaseRunner:
                     if c["verdict"] in ("transient", "inconclusive", "unsupported")
                 ]
             )
+        work.activity.mark("collection")
         index = journal.finish(
             [] if "non_monotonic" in uncertainties else verified,
             uncertainties=uncertainties,

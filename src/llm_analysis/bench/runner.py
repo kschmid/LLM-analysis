@@ -126,6 +126,7 @@ class NativeRunner:
                     if relay:
                         await stack.enter_async_context(relay.socket)
                     if guard:
+                        guard.activity = work.activity
                         guard.socket.path = sockets / "docker.sock"
                         env["DOCKER_HOST"] = "unix://" + str(guard.socket.path)
                         await stack.enter_async_context(guard.socket)
@@ -202,6 +203,7 @@ class NativeRunner:
                     end["docker_failures"] = guard.denied + guard.socket.failures
 
     async def __call__(self, work: Work) -> Outcome:
+        work.activity.mark("preparation")
         pair = self.runtime.workspace.prepared.get(work.job.benchmark)
         if not pair:
             raise Invalid("No matching application manifest")
@@ -214,6 +216,7 @@ class NativeRunner:
         end: dict[str, Any] = {}
         try:
             command = await joined(launch.prepare, self.runtime, work, locked, venv, scratch)
+            work.activity.mark("execution")
             await self.execute(work, locked.manifest, venv, scratch, command, end)
         except asyncio.CancelledError:
             end["interrupted"] = True
@@ -221,6 +224,7 @@ class NativeRunner:
             end["setup_error"] = str(exc) if isinstance(exc, CoreError) else type(exc).__name__
             self.runtime.ready.pop(locked.sha256, None)
             self.runtime.problems[work.job.benchmark] = end["setup_error"]
+        work.activity.mark("collection")
         end["finished_at"] = now()
         write_json(work.native / "end.json", end, replace=False)
         result = await joined(self.recover, work.active, work.job, work.native, settling=True)

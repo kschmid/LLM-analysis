@@ -45,6 +45,8 @@ def maximum(amounts: list[Amount]) -> Amount:
 class Sample(Schema):
     """Usage includes managed allocations. A worker can report its managed subset."""
 
+    sampled_at: str = Field(default_factory=now)
+    measured: Amount | None = None
     used: Amount
     managed: Amount = Field(default_factory=zero)
     stale: bool = False

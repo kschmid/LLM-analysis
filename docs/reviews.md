@@ -54,3 +54,13 @@ All 725 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 wit
 The full-size A/B environment exhausted the default 4 GiB without swap during setup. That attempt has no grade. The reduced fixture validates the runner and does not establish a safe memory requirement for the published workload. An environment-specific RAM change must be declared and recorded separately.
 
 All 141 LOCA tests passed on emulated ARM64 Linux. Ruff, mypy, source distribution, installation, archive reuse, profile export and guide checks passed.
+
+## Progress and telemetry 0.5.0
+
+The independent review found incorrect solo estimates for parallel work, missing incident and intervention details, stale worker readings during a global drain, lost zero rates and missing native clock scopes. An unrelated archive read failure could stop the scheduler. The [regression cases](../tests/test_monitoring.py) reproduce these conditions. Status now reads cached samples, restores overlap from committed intervals, exposes the original verdict and action per attempt and verifies offline archives away from the inference loop.
+
+The second review found that a crash between receipt publication and snapshot replacement could count a recovered attempt twice in timing history. The third pass confirmed the correction with 176 focused tests and a separate comparison against 500 simulated overlap cases. A final lookup check covers an unreadable earlier archive, mandatory verification of the selected job and a failed search when an archive is unreadable.
+
+Loopback checks switched a healthy provider to malformed responses. Metrics became stale without an incident or a retry. A separate command-line watcher received successive JSON snapshots and disconnected without interrupting the job. Upgrade checks resumed paused runs from 0.1.1 and 0.4.2 with both grades verified.
+
+All 763 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 105 focused tests and a subsequent archive recheck that included both added index tests. Discovery verifies the status file checksum even for a negative match. Ruff, mypy, source distribution, installed wheel, loopback measurement, reuse, profile export and guide checks passed.

@@ -17,6 +17,7 @@ from .config import (
     Name,
     Plan,
     Positive,
+    Quantity,
     Requirements,
     Resources,
     Schema,
@@ -50,6 +51,57 @@ def isolation(bm: Definition, task: Task) -> tuple[LLMActivity, str | None]:
     return "unknown", "timed_unknown_activity" if timed else None
 
 
+def observed_timeouts(workspace: Workspace, name: str, task: str) -> dict[str, float]:
+    """Report the scopes resolved by initialization. Execution stays with the framework."""
+    bm = workspace.definitions[name]
+    if name == BASE and workspace.measurements:
+        return {"request": workspace.measurements.request_timeout_seconds}
+    limits: dict[str, Any] = {
+        "request": bm.request_timeout_seconds,
+        "task": bm.task_timeout_seconds,
+    }
+    if name in workspace.prepared:
+        manifest = workspace.prepared[name][0].manifest
+        native = manifest.units[task].native
+        limits.pop("task")
+        if manifest.recipe.harbor:
+            settings = manifest.configuration.get("resolved", {})
+            agent = (settings.get("agents") or [{}])[0]
+            options = {"agent": agent, "verifier": settings.get("verifier", {})}
+            for role, cfg in options.items():
+                seconds = cfg.get("override_timeout_sec") or native.get(role, {}).get("timeout_sec")
+                if seconds is None:
+                    continue
+                scale = settings.get(role + "_timeout_multiplier")
+                if scale is None:
+                    scale = settings.get("timeout_multiplier", 1)
+                limits[role] = min(seconds, cfg.get("max_timeout_sec") or seconds) * scale
+            for phase, duration in (
+                ("agent_setup", agent.get("override_setup_timeout_sec")),
+                ("environment_build", native.get("environment", {}).get("build_timeout_sec")),
+            ):
+                scale = settings.get(phase + "_timeout_multiplier")
+                if duration is not None:
+                    limits[phase] = duration * (
+                        scale if scale is not None else settings.get("timeout_multiplier", 1)
+                    )
+        else:
+            protocol = native.get("protocol", {})
+            limits.update(
+                episode=protocol.get("episode_seconds"),
+                request=protocol.get("request_seconds")
+                or bm.request_timeout_seconds
+                or native.get("settings", {}).get("timeout"),
+                review=native.get("definition", {}).get("review_timeout"),
+                per_environment=(native.get("sandbox") or {}).get("per_environment_seconds"),
+            )
+    return {
+        key: float(value)
+        for key, value in limits.items()
+        if type(value) in (float, int) and value > 0
+    }
+
+
 def new_id(prefix: str) -> str:
     return f"{prefix}-{uuid4().hex}"
 
@@ -69,6 +121,7 @@ class Job(Versioned):
     sources: dict[str, Name]
     retry_allowed: bool
     timeout_seconds: Positive | None = None
+    timeouts: dict[Name, Quantity] = Field(default_factory=dict, exclude_if=lambda d: not d)
     staging_mib: int = Field(default=0, ge=0, exclude_if=lambda n: n == 0)
 
     @property
@@ -129,7 +182,7 @@ class Resolved(Versioned):
         return digest(
             {
                 "system": self.system,
-                "jobs": [j.model_dump(exclude={"id", "sources"}) for j in self.jobs],
+                "jobs": [j.model_dump(exclude={"id", "sources", "timeouts"}) for j in self.jobs],
             }
         )
 
@@ -416,6 +469,7 @@ def resolve(
                             else "benchmark",
                         },
                         timeout_seconds=bm.task_timeout_seconds,
+                        timeouts=observed_timeouts(workspace, name, task_id),
                         # Each native CLI is an independent runner. Reserve the full packed
                         # size as a conservative staging bound, even for one selected task.
                         staging_mib=(workspace.prepared[name][0].manifest.bytes + 1048575)

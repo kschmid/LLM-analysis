@@ -10,6 +10,7 @@ import psutil
 from .config import Amount, EndpointProfile, Worker
 from .files import IntegrityError, Invalid, digest, read_json, write_json
 from .generation import Consumption, RequestWindow, request_window
+from .monitoring import Activity
 from .planning import Job, Protocol
 from .protocols import Fixtures, Result
 from .resources import Observation, Sample, zero
@@ -25,6 +26,7 @@ class Work:
     active: Active
     attempt_number: int
     native: Path
+    activity: Activity = field(default_factory=Activity, compare=False, repr=False)
 
     def request_window(
         self, formatted_tokens: int, consumed: Consumption | None = None
@@ -66,12 +68,18 @@ def local_usage(root: Path, tracked: Callable[[], Amount] = zero) -> Usage:
         # A configured ceiling may be smaller than the physical host. Count only
         # enough pressure to reflect physical free resources within that ceiling.
         cap = worker.capacity
+        busy = psutil.cpu_percent() / 100
         used = Amount(
-            cpu_vcpu=max(0.0, cap.cpu_vcpu - actual * (1 - psutil.cpu_percent() / 100)),
+            cpu_vcpu=max(0.0, cap.cpu_vcpu - actual * (1 - busy)),
             memory_mib=max(0, cap.memory_mib - (mem.available >> 20)),
             disk_mib=max(0, cap.disk_mib - (disk.free >> 20)),
         )
-        return Sample(used=used, managed=tracked())
+        measured = Amount(
+            cpu_vcpu=actual * busy,
+            memory_mib=(mem.total - mem.available) >> 20,
+            disk_mib=disk.used >> 20,
+        )
+        return Sample(used=used, measured=measured, managed=tracked())
 
     return sample
 
@@ -95,6 +103,7 @@ class FixtureRunner:
             or digest(source.model_dump()) != job.task_checksum
         ):
             raise Invalid("Fixture mismatch")
+        work.activity.mark("fixture")
         await asyncio.sleep(source.seconds)
         result = source.attempts[min(work.attempt_number, len(source.attempts)) - 1]
         payload = {

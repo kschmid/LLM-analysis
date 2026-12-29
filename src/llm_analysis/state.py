@@ -56,11 +56,30 @@ class ReceiptEnvelope(Receipt):
 
 
 class Completed(Schema):
+    grade_validity: Name | None = Field(default=None, exclude_if=lambda s: s is None)
+    reason: Name | None = Field(default=None, exclude_if=lambda s: s is None)
+    stop_requested: Literal["pause", "cancel"] | None = Field(
+        default=None, exclude_if=lambda s: s is None
+    )
+    worker: Name | None = Field(default=None, exclude_if=lambda s: s is None)
+    started_at: Text | None = Field(default=None, exclude_if=lambda s: s is None)
     id: Name
     checksum: SHA
     category: str | None = None
     finished_at: Text
     retry: bool = False
+
+    def verify_summary(self, receipt: Receipt) -> None:
+        if self.category != receipt.result.category or self.finished_at != receipt.finished_at:
+            raise IntegrityError("Stored attempt conflicts with its receipt")
+        if self.grade_validity is not None and (
+            self.grade_validity != receipt.result.grade_validity
+            or self.reason != receipt.result.reason
+            or self.worker != receipt.active.claim.worker
+            or self.started_at != receipt.active.started_at
+            or self.stop_requested != receipt.active.stop
+        ):
+            raise IntegrityError("Stored attempt summary conflicts with its receipt")
 
 
 class Progress(Schema):
@@ -249,7 +268,7 @@ class StateStore:
                 if claim.job != job.id or claim.plan != spec.id:
                     raise IntegrityError("Job reservation belongs to a different attempt")
             for ref in progress.attempts:
-                self.load_receipt(live.id, job.id, ref.id, ref.checksum)
+                ref.verify_summary(self.load_receipt(live.id, job.id, ref.id, ref.checksum))
         return spec
 
     def native(self, active: Active) -> Path:

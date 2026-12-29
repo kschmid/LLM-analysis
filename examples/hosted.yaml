@@ -12,9 +12,9 @@ deployment:
 operating_points:
   - {parallelism: 1, context: 65536}
   - {parallelism: 6, context: 16384}
-# Optional, read-only adapter for a fictional provider.
+# Optional, read-only adapter for a fictional provider. Disabled during fixture runs.
 monitoring:
-  adapter: demo-telemetry
+  adapter: json-v1
   url: https://inference.example.invalid/metrics
   credential_env: EXAMPLE_METRICS_KEY
   poll_seconds: 10

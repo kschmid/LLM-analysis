@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
@@ -40,6 +41,8 @@ from .state import (
     checked,
     evidence_files,
 )
+
+_csv_lock = threading.Lock()
 
 RESULT_FIELDS = [
     "run_id",
@@ -281,14 +284,15 @@ def result_rows(folder: Path, run: str) -> Iterator[dict[str, str]]:
         if reader.fieldnames != RESULT_FIELDS:
             raise IntegrityError(f"Unexpected result columns in {run}")
         while True:
-            previous = csv.field_size_limit()
-            try:
-                csv.field_size_limit(max(file_size, previous))
-                row = next(reader, None)
-            except (csv.Error, UnicodeError):
-                raise IntegrityError(f"Malformed result CSV in {run}") from None
-            finally:
-                csv.field_size_limit(previous)
+            with _csv_lock:
+                previous = csv.field_size_limit()
+                try:
+                    csv.field_size_limit(max(file_size, previous))
+                    row = next(reader, None)
+                except (csv.Error, UnicodeError):
+                    raise IntegrityError(f"Malformed result CSV in {run}") from None
+                finally:
+                    csv.field_size_limit(previous)
             if row is None:
                 break
             if row["run_id"] != run or None in row or None in row.values():
@@ -338,6 +342,7 @@ def verify(folder: Path) -> Manifest:
     for job_id, progress in live.jobs.items():
         for ref in progress.attempts:
             receipt = checked(folder / "attempts" / f"{ref.id}.json", Receipt, ref.checksum)
+            ref.verify_summary(receipt)
             a = receipt.active
             if (a.id, a.claim.job, a.claim.plan) != (ref.id, job_id, plan.id):
                 raise IntegrityError("Archived receipt belongs to a different attempt")

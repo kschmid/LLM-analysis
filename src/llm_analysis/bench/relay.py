@@ -124,7 +124,9 @@ class Relay:
             loca.SECONDS if self.episode else work.protocol.definition.request_timeout_seconds
         )
         self.abort = asyncio.Event()
-        self.client = Connection(work.profile, self.timeout, transport=transport)
+        self.client = Connection(
+            work.profile, self.timeout, transport=transport, activity=work.activity
+        )
         self.socket = Server(root / "model.sock", self.handle)
         self.consumed = Consumption()
         self.records: list[dict[str, Any]] = []

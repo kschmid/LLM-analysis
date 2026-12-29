@@ -292,3 +292,34 @@ def test_service_with_local_measurement_runner(config, workspace):
             await future
 
     asyncio.run(run())
+
+
+def test_watcher_jsonlines_does_not_interrupt_work(config, start, single):
+    duration(config, 60)
+    start()
+    pid = rpc(config, "submit", endpoint=EP, plan=single)["plan_id"]
+    wait_for(lambda: rpc(config, "status", target=pid)["jobs"]["running"])
+    rpc(config, "pause", target=pid)
+    current = rpc(config, "status", target=pid)
+    aid = current["active_jobs"][0]["attempt_id"]
+    watcher = subprocess.Popen(
+        cli(config, "status", pid, "--watch", "--json"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={**os.environ, "PYTHONPATH": str(EXAMPLES.parent / "src")},
+    )
+    try:
+        import select
+
+        for _ in range(2):
+            assert select.select([watcher.stdout], [], [], 10)[0]
+            line = json.loads(watcher.stdout.readline())
+            assert line["schema_version"] == 1 and line["active_jobs"][0]["attempt_id"] == aid
+            assert line["eta"]["reason"] == "pausing"
+    finally:
+        watcher.terminate()
+        _, err = watcher.communicate(timeout=10)
+    assert not err
+    assert rpc(config, "status", target=pid)["active_jobs"][0]["attempt_id"] == aid
+    rpc(config, "cancel", target=pid, immediate=True)
+    wait_for(lambda: rpc(config, "status", target=pid)["state"] == "cancelled")
