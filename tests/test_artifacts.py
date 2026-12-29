@@ -35,7 +35,7 @@ def test_shared_snapshot_and_image_recheck(engine, single, tmp_path):
         assert "missing_image" in status(engine, pid)["items"][0]["blocker"]
         local[image.platform] = [image.reference]
         job = engine.issue()
-        assert job.worker.id == "worker-b"
+        assert job.worker.id == "local"
         assert job.active.claim.worker_profile == job.worker
         engine.finish(job.active, PASS)
         second = engine.submit(single, EP, rerun=True)
@@ -73,6 +73,6 @@ def test_preview_describes_transient_pressure(engine, single):
     engine.usage = lambda _: Sample(used=zero(), pressure=True)
     plan = engine.prepare(single, EP)
     assert not plan.problems
-    assert len(plan.jobs[0]["eligible_workers"]) == 2
+    assert len(plan.jobs[0]["eligible_workers"]) == 1
     assert plan.jobs[0]["available_workers"] == []
     assert all("pressure" in detail for detail in plan.jobs[0]["temporary_blockers"])

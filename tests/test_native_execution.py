@@ -720,7 +720,7 @@ def test_missing_alias_only_blocks_its_own_selection(native, monkeypatch):
     runtime.verify()
     plan = Plan.model_validate({"benchmarks": [{"name": "suite"}]})
     available, missing = make().prepare(plan, "test").jobs
-    assert available["eligible_workers"] == ["worker-b"]
+    assert available["eligible_workers"] == ["local"]
     assert missing["eligible_workers"] == [] and "missing_image/absent" in missing["reason"]
 
     def broken(*a):

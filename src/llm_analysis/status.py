@@ -153,14 +153,11 @@ def _job(
         activity = engine.activity.get(a.id) if engine else None
         if activity:
             row.update(activity.report())
-            if progress.blocked == "uncertain_ownership" and not a.claim.remote:
+            if progress.blocked == "uncertain_ownership":
                 row["phase"] = "reconciling"
-            if a.claim.remote and activity.remote is None:
-                # A coordinator has no client counters of its own for this attempt.
-                row["client"] = None
             if row.get("request_timeout_seconds") is None:
                 row["request_timeout_seconds"] = job.timeouts.get("request")
-        if files["log"] and not (activity and activity.remote):
+        if files["log"]:
             try:
                 modified = min(
                     datetime.fromtimestamp(Path(files["log"]).stat().st_mtime, UTC), instant(stamp)
@@ -341,61 +338,40 @@ def _plan(
 
 
 def _workers(engine: Scheduler, stamp: str) -> list[dict]:
-    info = []
-    for worker in engine.workspace.workers.values():
-        sample = engine.last_samples.get(worker.id)
-        claims = [a.claim for a in engine.running if a.claim.worker == worker.id]
-        held = reserved(claims)
-        free = (
-            remaining(worker, engine.workspace.resources, held, sample, claims) if sample else None
-        )
-        margin = headroom(engine.workspace.resources, worker)
-        stamp_sample = sample.sampled_at if sample else None
-        stale = (
-            not sample
-            or sample.stale
-            or not (
-                0
-                <= elapsed(sample.sampled_at, stamp)
-                < (
-                    max(5, engine.workspace.remotes[worker.id].poll_seconds * 3)
-                    if worker.id in engine.workspace.remotes
-                    else 5
-                )
-            )
-        )
-        row: dict[str, Any] = {
-            "id": worker.id,
-            "connection_error": sample.connection_error if sample else None,
-            "instance": sample.agent.instance if sample and sample.agent else None,
-            "transport": "ssh" if worker.id in engine.workspace.remotes else "local",
-            "pressure": sample.pressure if sample and not stale else None,
-            "pressure_report": sample.pressure_report.model_dump()
-            if sample and sample.pressure_report
-            else None,
-            "sampled_at": stamp_sample,
-            "stale": stale,
-            "scope": "worker",
-            "source": "fixture" if engine.workspace.fixtures else "worker",
-            "unavailable": "awaiting_sample" if not sample else "stale" if stale else None,
+    worker = engine.workspace.worker
+    sample = engine.last_sample
+    claims = [a.claim for a in engine.running]
+    held = reserved(claims)
+    free = remaining(worker, engine.workspace.resources, held, sample, claims) if sample else None
+    margin = headroom(engine.workspace.resources, worker)
+    stamp_sample = sample.sampled_at if sample else None
+    stale = not sample or sample.stale or not (0 <= elapsed(sample.sampled_at, stamp) < 5)
+    row: dict[str, Any] = {
+        "id": worker.id,
+        "pressure": sample.pressure if sample and not stale else None,
+        "pressure_report": sample.pressure_report.model_dump()
+        if sample and sample.pressure_report
+        else None,
+        "sampled_at": stamp_sample,
+        "stale": stale,
+        "scope": "worker",
+        "source": "fixture" if engine.workspace.fixtures else "worker",
+        "unavailable": "awaiting_sample" if not sample else "stale" if stale else None,
+    }
+    if sample and sample.qualification_errors:
+        row["unverified_installations"] = sample.qualification_errors
+    if sample and any(sample.absent.values()):
+        row["missing_images"] = {k: v for k, v in sample.absent.items() if v}
+    for key in METRICS:
+        row[key] = {
+            "capacity": getattr(worker.capacity, key),
+            "headroom": getattr(margin, key),
+            "available": None if stale or not free else getattr(free, key),
+            "used": None if stale or not sample else getattr(sample.measured or sample.used, key),
+            "charged": None if stale or not sample else getattr(sample.used, key),
+            "reserved": getattr(held, key),
         }
-        if sample and sample.qualification_errors:
-            row["unverified_installations"] = sample.qualification_errors
-        if sample and any(sample.absent.values()):
-            row["missing_images"] = {k: v for k, v in sample.absent.items() if v}
-        for key in METRICS:
-            row[key] = {
-                "capacity": getattr(worker.capacity, key),
-                "headroom": getattr(margin, key),
-                "available": None if stale or not free else getattr(free, key),
-                "used": None
-                if stale or not sample
-                else getattr(sample.measured or sample.used, key),
-                "charged": None if stale or not sample else getattr(sample.used, key),
-                "reserved": getattr(held, key),
-            }
-        info.append(row)
-    return info
+    return [row]
 
 
 def status(engine: Scheduler, target: str | None = None) -> dict[str, Any]:

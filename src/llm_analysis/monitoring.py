@@ -229,7 +229,6 @@ class Activity:
     tokens: int = 0
     missing_usage: bool = False
     timeout: int | float | None = None
-    remote: dict[str, Any] | None = None
 
     def mark(self, phase: str | None = None, source: str = "runner") -> None:
         if phase:
@@ -254,8 +253,6 @@ class Activity:
             self.tokens += tokens
 
     def report(self) -> dict[str, Any]:
-        if self.remote is not None:
-            return self.remote.copy()
         span = None if self.started is None else time.monotonic() - self.started
         missing: dict[str, str] = {"context_utilization_fraction": "unobserved"}
         rate = None

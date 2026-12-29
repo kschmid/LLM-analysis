@@ -65,7 +65,10 @@ def test_demand_overlap_and_phase_maximum(workspace, mixed):
 
 
 def test_sample_accounting(workspace):
-    w = workspace.workers["worker-a"]
+    w = workspace.worker
+    w.capacity.cpu_vcpu = 8
+    w.capacity.memory_mib = 24576
+    w.capacity.disk_mib = 102400
     assert headroom(workspace.resources, w) == Amount(cpu_vcpu=1.5, memory_mib=3072, disk_mib=12288)
     held = Amount(cpu_vcpu=2, memory_mib=2000, disk_mib=512)
     observed = Amount(cpu_vcpu=3, memory_mib=1500, disk_mib=1024)
@@ -116,9 +119,7 @@ def test_calibration_survives_restart(engine, single):
 
 def test_headroom_shared_between_endpoints(engine, single):
     # 1.5 headroom + 0.5 fixed + 0.15 per request. Two plans need two runners.
-    for w in engine.workspace.workers.values():
-        w.capacity.cpu_vcpu = 2.25
-    engine.workspace.workers.pop("worker-b")
+    engine.workspace.worker.capacity.cpu_vcpu = 2.25
     with engine.ownership():
         engine.submit(single, EP)
         engine.submit(single, "demo-basic")
@@ -129,7 +130,6 @@ def test_headroom_shared_between_endpoints(engine, single):
 
 
 def test_fixed_cost_charged_once_and_released_last(engine, single):
-    engine.workspace.workers.pop("worker-b")
     single.benchmarks[0].repetitions = 2
     with engine.ownership():
         engine.submit(single, EP)
@@ -142,8 +142,7 @@ def test_fixed_cost_charged_once_and_released_last(engine, single):
 
 
 def test_headroom_postpones_until_available(engine, single):
-    used = Amount(cpu_vcpu=0, memory_mib=0, disk_mib=90000)
-    engine.workspace.workers.pop("worker-b")
+    used = Amount(cpu_vcpu=0, memory_mib=0, disk_mib=180224)
     engine.usage = lambda _: Sample(used=used)
     with engine.ownership():
         pid = engine.submit(single, EP)

@@ -1,11 +1,11 @@
-"""Single-writer scheduler. The coordinator serializes every durable transition."""
+"""Single-writer scheduler. The scheduler serializes every durable transition."""
 
 import contextlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Literal
 
-from .admission import Preview, candidates, forecast, placements, preview
+from .admission import Preview, admit, candidates, forecast, preview
 from .artifacts import DatasetCache
 from .catalog import Catalog
 from .config import Plan
@@ -17,7 +17,7 @@ from .monitoring import Activity, Monitors
 from .planning import Job, Resolved, new_id, resolve, validate_resume
 from .protocols import Result
 from .reassessment import restore_decisions
-from .resources import Binding, Observation, Reservation, Sample, learn, zero
+from .resources import Observation, Reservation, Sample, learn, zero
 from .state import (
     FINISHED,
     Active,
@@ -37,7 +37,7 @@ Stopped = Callable[[Active], bool]
 
 
 def _unknown(_: Active) -> bool:
-    # Losing a scheduler process is not proof of remote worker termination.
+    # Losing a scheduler process does not prove a trial stopped.
     return False
 
 
@@ -63,9 +63,8 @@ class Scheduler:
         self.datasets = DatasetCache(root / workspace.storage.datasets.store)
         self.monitors = Monitors(workspace.endpoints, offline=workspace.fixtures is not None)
         self.activity: dict[str, Activity] = {}
-        self.last_samples: dict[str, Sample] = {}
+        self.last_sample: Sample | None = None
         self.durations = Durations()
-        self.coordinator_id: str | None = None
         self.usage = usage
         self.confirmed_stopped = confirmed_stopped
         self.executor = executor
@@ -81,18 +80,11 @@ class Scheduler:
     def ownership(self) -> Iterator["Scheduler"]:
         bind_storage(self.root, self.workspace.storage)
         with self.store.ownership():
-            if (self.root / ".llm-worker").exists():
-                raise Conflict("Dedicated worker roots cannot host the scheduler")
             self.authority = None
             volumes(self.root, self.workspace.storage, "scheduler", publish=False)
             self.snapshot = self.store.read()
             if any(p.executor != self.executor for p in self.plans.values()):
                 raise Conflict("Unfinished work belongs to another executor")
-            if any(
-                a.claim.remote and a.claim.worker not in self.workspace.remotes
-                for a in self.running
-            ):
-                raise Conflict("Restore the worker connection for active remote attempts")
             self.poisoned = False
             self.draining = False
             self.specs.clear()
@@ -103,7 +95,7 @@ class Scheduler:
             self.authority = volumes(self.root, self.workspace.storage, "scheduler", publish=True)
             assert self.authority
             self.activity.clear()
-            self.last_samples.clear()
+            self.last_sample = None
             self.durations = Durations()
             self._recover()
             catalog = Catalog(self.archive, self.executor)
@@ -195,7 +187,7 @@ class Scheduler:
                     if receipt.active.claim != active.claim:
                         raise IntegrityError("Recovered receipt conflicts with reservation")
                     self._consume(progress, receipt)
-                elif not active.claim.remote and self.confirmed_stopped(active):
+                elif self.confirmed_stopped(active):
                     self._consume(progress, self._interrupted(active))
                 else:
                     progress.blocked = "uncertain_ownership"
@@ -243,7 +235,7 @@ class Scheduler:
         self._check()
         live = self.plans[active.claim.plan]
         progress = live.jobs[active.claim.job]
-        if active.claim.remote or not progress.active or progress.active.id != active.id:
+        if not progress.active or progress.active.id != active.id:
             raise IntegrityError("Cannot reconcile an unconfirmed worker assignment")
         progress.blocked = live.blocked = "uncertain_ownership"
         self._save()
@@ -260,7 +252,6 @@ class Scheduler:
                 if (
                     active
                     and progress.blocked == "uncertain_ownership"
-                    and not active.claim.remote
                     and self.confirmed_stopped(active)
                 ):
                     self._consume(progress, self._interrupted(active))
@@ -281,27 +272,24 @@ class Scheduler:
             return
         if live.intent == "pause" or self.specs[live.id].ordered:
             return
-        # Removing the last matching worker should not strand the other B jobs.
+        # A host capability change should not strand the other B jobs.
         # Missing evidence, pressure and policy review still require intervention.
         spec = self.specs[live.id]
         for job in spec.jobs:
             progress = live.jobs[job.id]
             if progress.state != "pending":
                 continue
-            # Static checks use idle hosts and restored artifacts. Do not mark
+            # Static checks use the idle host and restored artifacts. Do not mark
             # temporary pressure, missing artifacts or review holds as failures.
             images: dict[str, list[str]] = {}
             for image in spec.protocols[job.benchmark].artifacts.images:
                 images.setdefault(image.platform, []).append(image.reference)
-            idle = {
-                key: Sample(
-                    used=zero(),
-                    images=images,
-                    qualified=[v[0].sha256 for v in self.workspace.prepared.values()],
-                )
-                for key in self.workspace.workers
-            }
-            possible, reasons = placements(
+            idle = Sample(
+                used=zero(),
+                images=images,
+                qualified=[v[0].sha256 for v in self.workspace.prepared.values()],
+            )
+            possible, reasons = admit(
                 self.workspace,
                 spec,
                 job,
@@ -356,7 +344,7 @@ class Scheduler:
             current.history,
             index,
             self.datasets,
-            self.samples(),
+            self.sample(),
             claims,
             active,
         )
@@ -388,15 +376,12 @@ class Scheduler:
         self._settle(live)
         return live.id
 
-    def samples(self) -> dict[str, Sample]:
-        samples = {}
-        for worker in self.workspace.workers.values():
-            try:
-                samples[worker.id] = self.usage(worker)
-            except (OSError, ValueError, TimeoutError):
-                samples[worker.id] = Sample(used=zero(), stale=True)
-        self.last_samples = samples
-        return samples
+    def sample(self) -> Sample:
+        try:
+            self.last_sample = self.usage(self.workspace.worker)
+        except (OSError, ValueError, TimeoutError):
+            self.last_sample = Sample(used=zero(), stale=True)
+        return self.last_sample
 
     def issue(self) -> Work | None:
         """Reserve and persist before handing work to the executor."""
@@ -410,7 +395,7 @@ class Scheduler:
             pos = ids.index(self.cursor) + 1
             ids = ids[pos:] + ids[:pos]
         claims = [a.claim for a in self.running]
-        samples = self.samples()
+        sample = self.sample()
         changed = False
         for pid in ids:
             live = self.plans[pid]
@@ -425,10 +410,10 @@ class Scheduler:
             queue = candidates(spec, live)
             for job in queue:
                 progress = live.jobs[job.id]
-                options, reasons = placements(
-                    self.workspace, spec, job, self.snapshot.history, claims, samples, self.datasets
+                choice, reasons = admit(
+                    self.workspace, spec, job, self.snapshot.history, claims, sample, self.datasets
                 )
-                if not options:
+                if not choice:
                     reason = ", ".join(reasons)
                     if progress.blocked != reason:
                         progress.blocked = reason
@@ -453,7 +438,6 @@ class Scheduler:
                         break
                 self.cursor = pid
                 try:
-                    choice = options[0]
                     if not spec.ordered:
                         from itertools import chain
 
@@ -463,7 +447,7 @@ class Scheduler:
                             chain([job], queue),
                             self.snapshot.history,
                             claims,
-                            samples,
+                            sample,
                             self.datasets,
                         )
                         if job.id not in group:
@@ -480,20 +464,7 @@ class Scheduler:
         return None
 
     def _reserve(self, spec: Resolved, job: Job, progress: Progress, claim: Reservation) -> Work:
-        if claim.worker in self.workspace.remotes:
-            agent = self.last_samples[claim.worker].agent
-            if not agent or not self.coordinator_id:
-                raise Conflict("No verified connection to this worker")
-            claim.remote = Binding(
-                instance=agent.instance,
-                owner=self.coordinator_id,
-                resource_policy=digest(self.workspace.resources.model_dump()),
-            )
-            active = Active(
-                id=new_id("attempt"), started_at=now(), claim=claim, runtime=agent.runtime
-            )
-        else:
-            active = Active(id=new_id("attempt"), started_at=now(), claim=claim)
+        active = Active(id=new_id("attempt"), started_at=now(), claim=claim)
         if job.staging_mib:
             active.claim.assigned_attempt = active.id
         mkdir(self.store.native(active))
@@ -506,7 +477,7 @@ class Scheduler:
             job.model_copy(deep=True),
             spec.protocols[job.benchmark].model_copy(deep=True),
             self.workspace.profile(spec.endpoint_id).model_copy(deep=True),
-            self.workspace.workers[claim.worker].model_copy(deep=True),
+            self.workspace.worker.model_copy(deep=True),
             active.model_copy(deep=True),
             len(progress.attempts) + 1,
             self.store.native(active),
@@ -553,9 +524,7 @@ class Scheduler:
         if result.grade_validity == "not_applicable" and not self.specs[active.claim.plan].ordered:
             raise Invalid("An unscored measurement cannot satisfy a benchmark job")
         learn({}, self.jobs[active.claim.job], observations, valid=False)
-        return self.store.record(
-            active, result, observations, expected=outcome.files, interval=outcome.interval
-        )
+        return self.store.record(active, result, observations, expected=outcome.files)
 
     def _resolve_incidents(self, endpoint: str, event: Resolution) -> None:
         for incident in self.snapshot.incidents.values():
@@ -601,8 +570,6 @@ class Scheduler:
             self.snapshot.incidents[active.id] = Incident(
                 endpoint=endpoint,
                 at=receipt.finished_at,
-                clock=receipt.clock,
-                received_at=receipt.received_at,
                 resolve_on=list(self.workspace.recovery.endpoint_unavailable.resolve_on),
             )
             if prior:
@@ -612,7 +579,6 @@ class Scheduler:
                 kind="successful_run",
                 at=receipt.finished_at,
                 evidence=active.id,
-                clock=receipt.clock,
                 dispatched_at=active.started_at,
             )
             if prior is None or prior.at < success.at:
@@ -627,11 +593,6 @@ class Scheduler:
             and job.retry_allowed
             and sum(r.retry for r in progress.attempts) < spec.max_retries
         )
-        withheld = bool(
-            active.claim.remote
-            and result.category == "operator_interruption"
-            and result.reason == "withheld_before_start"
-        )
         interrupted_by_pause = active.stop == "pause" and (
             result.category == "operator_interruption"
             or (
@@ -643,7 +604,7 @@ class Scheduler:
             progress.state = "completed"
         elif live.intent == "cancel" or progress.cancel or active.stop == "cancel":
             progress.state = "cancelled"
-        elif withheld or interrupted_by_pause or can_retry:
+        elif interrupted_by_pause or can_retry:
             progress.state = "pending"
         else:
             progress.state = "incomplete"
@@ -653,11 +614,6 @@ class Scheduler:
                 id=active.id,
                 checksum=digest(receipt.model_dump()),
                 reassessment=changes,
-                staged_bytes=sum(
-                    (self.store.native(active) / name).stat().st_size for name in receipt.files
-                )
-                if self.workspace.remotes
-                else None,
                 grade_validity=result.grade_validity,
                 reason=result.reason,
                 stop_requested=active.stop,

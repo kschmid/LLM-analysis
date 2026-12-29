@@ -11,8 +11,6 @@ from .state import Active, StateStore
 
 
 def location(root: Path, scheduler_state: str, active: Active) -> Path:
-    if active.claim.remote:
-        return root / ".llm-worker" / "attempts" / active.id / "native"
     return StateStore(root / scheduler_state).native(active)
 
 

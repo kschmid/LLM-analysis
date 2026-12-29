@@ -12,12 +12,10 @@ from typing import Any
 from ..base.corpus import Corpus
 from ..bench.models import Image, Locked
 from ..config import Storage
-from ..execution import Outcome
 from ..files import IntegrityError, digest, file_digest, read_json
 from ..files import local as local
 from ..planning import Resolved
-from ..remote.protocol import Marker, seal, ticket
-from ..state import LivePlan, Receipt, StateStore, checked
+from ..state import LivePlan, StateStore, checked
 from ..storage import Archive
 from .model import Dependencies, References
 
@@ -66,7 +64,6 @@ class Inventory:
     storage: Storage
     refs: Dependencies = field(default_factory=Dependencies)
     runs: dict[str, dict] = field(default_factory=dict)
-    retirement: dict[str, dict[tuple[str, str, str], dict[str, str]]] = field(default_factory=dict)
     datasets: dict[str, dict] = field(default_factory=dict)
     images: dict[str, dict[str, Image]] = field(default_factory=dict)
     locks: dict[str, str] = field(default_factory=dict)
@@ -147,39 +144,6 @@ class Inventory:
                 .get("sha256")
                 for job in spec.jobs
             }
-            for progress in live.jobs.values():
-                for attempt in progress.attempts:
-                    receipt = checked(
-                        folder / "attempts" / (attempt.id + ".json"), Receipt, attempt.checksum
-                    )
-                    remote = receipt.active.claim.remote
-                    if remote:
-                        binding = (receipt.active.claim.worker, remote.owner, remote.instance)
-                        key = ticket(receipt.active)
-                        proof = None
-                        if (
-                            receipt.interval is not None
-                            or receipt.files
-                            or receipt.result.reason
-                            not in (
-                                "assignment_not_received",
-                                "invalid_assignment",
-                                "withheld_before_start",
-                            )
-                        ):
-                            proof = seal(
-                                key,
-                                Outcome(
-                                    receipt.result,
-                                    receipt.observations,
-                                    receipt.files,
-                                    receipt.interval,
-                                ),
-                            )
-                        marker = Marker(ticket=key, seal=proof)
-                        self.retirement.setdefault(spec.id, {}).setdefault(binding, {})[
-                            attempt.id
-                        ] = digest(marker.model_dump())
             paths = [folder / name for name in item.files]
             self.runs[spec.id] = {
                 "id": spec.id,

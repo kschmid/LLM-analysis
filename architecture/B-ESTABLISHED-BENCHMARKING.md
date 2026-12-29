@@ -24,11 +24,11 @@ Before admitting an upgrade, validate a representative job's resolved options, s
 
 ### Worker compatibility
 
-Resolve constraints from the upstream protocol, harness, task images and verifier for each schedulable unit. Check each constraint where execution occurs. A native x86-64 verifier can run on a compatible worker while the coordinator runs on ARM64. Treat CPU architecture, vendor and instruction set extensions as separate requirements. Enforce an Intel-only restriction only when explicitly required.
+Resolve constraints from the upstream protocol, harness, task images and verifier for each schedulable unit. Check each constraint where execution occurs. A native x86-64 verifier requires a compatible local host regardless of the inference server architecture. Treat CPU architecture, vendor and instruction set extensions as separate requirements. Enforce an Intel-only restriction only when explicitly required.
 
-Intersect the scheduler's configured workers with verified capabilities before reserving resources. Record the selected worker and evidence for the match. If no worker qualifies, report the unmet requirements and leave the unit unscored. Continue independent work. Never silently enable emulation or relax the protocol.
+Check the local host before reserving resources. Record the host profile and unmet requirements. Leave incompatible tasks unscored and continue eligible work. Never silently enable emulation or relax the protocol.
 
-Test the [example plan](../examples/plan.yaml) with both workers, then with only worker-a. For the native verifier expect worker-b in the first case and an explicit architecture mismatch in the second. The text tasks remain compatible with either worker. Removing the architecture constraint in a synthetic control should make both workers eligible.
+Check the [example plan](../examples/plan.yaml) with the synthetic x86-64 host profile, then substitute ARM64. The latter must exclude the native verifier while retaining the text tasks.
 
 ### Enforcing a no-swap policy for benchmark containers
 
@@ -132,13 +132,13 @@ llm-analysis submit examples/single-task.yaml --endpoint demo-hosted --apply --w
 
 **B prefers list order.** At each dispatch opportunity, choose the earliest eligible work that fits. Later entries and independent repetitions may use spare capacity when earlier jobs are blocked or at their parallelism limit. Reconsider earlier jobs when resources become available. Respect protocol ordering and exclusivity throughout.
 
-For example, if worker-b is busy, worker-a can start text tasks in the mixed plan. When worker-b becomes available, give the native verifier priority. At most two text tasks may run concurrently across all four repetitions.
+For example, when a verifier needs more free memory than is available, start eligible text tasks. Give the verifier priority again when memory becomes available. The example allows two concurrent text tasks across all four repetitions.
 
 **Protect benchmarks from endpoint contention.** A model can miss a request or episode deadline because other jobs are consuming inference capacity. Apply an independent limit of **one job per endpoint** for high LLM activity and for timed work with unknown activity. Timed work declared low and untimed work of unknown activity follow normal admission. Recognize upstream task and request deadlines even when the harness owns their numeric values. A tool budget alone does not imply timing.
 
 Use the [activity declarations](../src/llm_analysis/benchmark_defaults.json) for LOCA, SWE-bench, SWE-rebench and Terminal-Bench. These are local scheduling decisions, independent of published conditions. Support explicit `llm_activity` in benchmark definitions and initialized tasks. A high declaration takes precedence. Keep the requested plan ceiling, effective ceiling and reason visible. Use the effective exclusivity requirement in reuse decisions.
 
-Drain existing work before starting an isolated job. Hold the endpoint through that attempt and cleanup. The rule applies across tasks, entries, repetitions, workers and retries, even with ample host resources. Independent endpoints can run concurrently. Preserve any mandatory streams inside a task and all published deadlines and budgets. See the [timed plan](../examples/timed-plan.yaml) and [operating guide](../docs/core.md#endpoint-sharing).
+Drain existing work before starting an isolated job. Hold the endpoint through that attempt and cleanup. The rule applies across tasks, entries, repetitions and retries, even with ample host resources. Independent endpoints can run concurrently. Preserve any mandatory streams inside a task and all published deadlines and budgets. See the [timed plan](../examples/timed-plan.yaml) and [operating guide](../docs/core.md#endpoint-sharing).
 
 The scheduler coordinates CPU, RAM, disk, file access and other shared reservations across endpoints. Check endpoint concurrency and context limits as well as worker compatibility. Recompute available capacity as jobs start and finish. Keep each multi-turn job on its assigned endpoint.
 
@@ -179,7 +179,7 @@ The [worker inventory](../examples/workers.yaml) references a separate [schedule
 
 Before dispatch, atomically check existing reservations plus new demand against usable capacity after headroom. Postpone the job if projected free CPU, RAM or disk would fall below its configured reserve. Recheck before every start, including retries. A per-task cap never waives the admission check. Temporary writes while collecting and archiving results may use disk headroom. Defer new starts until the admission check passes again. Also check live availability, external load and pressure. Avoid counting the same consumption twice. Deduct existing image and evidence storage from disk availability and reserve incremental writes and temporary build space. Hold starts when required telemetry is stale or pressure threatens headroom. Report permanent capacity mismatches separately from temporary contention.
 
-For example, worker-b has 12 vCPUs. After 1.5 vCPUs of headroom and 0.5 for one runner, 10 remain. Three jobs needing 2.6 vCPUs each fit the CPU budget. Adding a 0.75 vCPU sidecar to each raises demand to 10.05, so only two fit. RAM, disk, endpoint capacity and plan parallelism can further reduce admission.
+For example, the local host has 12 vCPUs. After 1.5 vCPUs of headroom and 0.5 for one runner, 10 remain. Three jobs needing 2.6 vCPUs each fit the CPU budget. Adding a 0.75 vCPU sidecar to each raises demand to 10.05, so only two fit. RAM, disk, endpoint capacity and plan parallelism can further reduce admission.
 
 ### 4.4 Measurement and recovery
 
@@ -271,7 +271,7 @@ After restart, use `llm-analysis status` and `llm-analysis resume PLAN_ID` for e
 
 ### 6.3 Startup reconciliation and retries
 
-Before accepting new work, reconcile the durable state with live workers, owned containers and stored evidence. Run cleanup even after a hard reset. Preserve completed results before deleting disposable resources. Reattach to surviving attempts where supported. If ownership or liveness is uncertain, block duplicate dispatch until resolved.
+Before accepting new work, reconcile the durable state with local processes, owned containers and stored evidence. Run cleanup even after a hard reset. Preserve completed results before deleting disposable resources. Reattach to surviving attempts where supported. If ownership or liveness is uncertain, block duplicate dispatch until resolved.
 
 - **Explicitly paused or pausing** — complete any outstanding drain or immediate stop, then stay paused. Never start a replacement attempt until explicitly resumed.
 - **Active when interrupted** — automatically resume outstanding jobs after reconciliation and validation. Preserve the original ordering and concurrency rules.
@@ -285,7 +285,7 @@ Test crashes during a graceful pause, after grading but before cleanup, and duri
 
 ### 6.4 Single scheduler and filesystem persistence
 
-One scheduler coordinates all workers, endpoints and resource reservations for A and B. It is the sole writer of scheduling state. Clients submit commands to it and workers report progress using stable attempt IDs. Workers may run on other machines without mounting the scheduler's state directory.
+One local scheduler coordinates A and B. It alone writes scheduling state. Local clients submit commands through its Unix socket. The scheduler starts local attempts and records their progress. All endpoints share one host budget.
 
 Use a durable local [state directory](../examples/storage.yaml) on the scheduler host, separate from the result archive. Hold an exclusive operating-system lock on a dedicated lock file for the scheduler's lifetime. Refuse a second instance before recovery or dispatch. A leftover lock file alone does not establish ownership. Require a filesystem with reliable locking, atomic replacement and durable writes.
 
@@ -303,11 +303,11 @@ state/
 Keep the resolved plan and job definitions immutable. Give each attempt its own durable record. Serialize state changes through the scheduler. Use a single authoritative snapshot in `current.json` for current plan and job states, operator intent, endpoint ownership, active attempt IDs, retry counts and resource reservations. CSV catalogs are rebuildable views. No database or high-availability service is required.
 
 1. Write referenced records first. For each durable update write a temporary file in the destination directory, flush and sync it, atomically rename it, then sync the directory. Commit related scheduling changes together by replacing the snapshot last. Ignore uncommitted records during recovery until reconciled.
-2. Persist acceptance before acknowledging a submission. Commit each attempt ID and its reservations before sending work. Workers must recognize repeated delivery of the same attempt. If delivery is uncertain, reconcile with the worker before retrying.
+2. Persist acceptance before acknowledging a submission. Commit each attempt ID and its reservations before starting the local process. Reconcile ownership before retrying an interrupted attempt.
 3. Persist evidence before recording completion. Release reservations only after the resources are free. If a durable write fails, stop new dispatch and report the blocker. Never infer that an unreadable snapshot means an empty scheduler.
 4. On restart acquire the lock, load the last committed snapshot and follow section 6.3 before dispatch. Preserve explicit pauses, cancellations and retry budgets. Keep state needed for recovery until archive integrity and cleanup have been verified.
 
-Test simultaneous submissions for one endpoint, a second scheduler, interrupted snapshot replacement, lost dispatch acknowledgements, duplicate worker reports and a full disk. Verify no duplicate execution, double reservation or lost completed grade.
+Test simultaneous submissions for one endpoint, a second scheduler, interrupted snapshot replacement, interrupted launches, duplicate outcomes and a full disk. Verify no duplicate execution, double reservation or lost completed grade.
 
 ## 7. Result storage and provenance
 
@@ -451,15 +451,15 @@ Test an official weighted score that differs from the fallback, a valid zero aft
 
 ## 11. Extensibility
 
-Keep framework execution, benchmark-specific behavior, worker selection and monitoring separate. Document the inputs, outputs, dependencies and limitations of each integration in use. Introduce an adapter or extend its interface only when the project's own implementation uses that capability. Defer plugin discovery, general-purpose extension APIs and standalone script contracts until a concrete use case requires them.
+Keep framework execution, benchmark-specific behavior, host compatibility and monitoring separate. Document the inputs, outputs, dependencies and limitations of each integration in use. Introduce an adapter or extend its interface only when the project's own implementation uses that capability. Defer plugin discovery, general-purpose extension APIs and standalone script contracts until a concrete use case requires them.
 
 | Change | Preferred approach | When the existing approach falls short |
 |---|---|---|
 | Another benchmark in a supported framework | Reference its upstream definition and supply missing settings in configuration. | Add focused code for requirements such as task selection, grading or evidence import. Test it against the upstream protocol. |
 | Another framework | Use an adapter if its execution, resource, recovery and scoring assumptions fit the existing design. | Document the incompatibility and review the specific requirement before changing shared interfaces. |
-| Another worker | Add a suitably provisioned x86-64 or ARM64 machine to the inventory. | Report incompatible tasks and missing resources. Preserve architecture and vendor restrictions without requiring ports or emulation. |
+| Another host architecture | Configure the local installation for the new host. | Report incompatible tasks and missing resources. Preserve architecture and vendor restrictions. |
 | Another monitoring source | Reuse an existing read-only integration, or add an adapter for metrics the project actually collects. | Leave unsupported metrics unavailable. Core status and execution must work without the adapter. |
 
-The [text task](../examples/text-benchmark.yaml) and [native verifier](../examples/benchmark.yaml) share one fictional provider. The [worker inventory](../examples/workers.yaml) supports both architectures. Test that the native verifier runs only on worker-b and that both workers remain eligible for text tasks. The [minimal endpoint](../examples/minimal-endpoint.yaml) omits monitoring entirely. Compare its status with the [monitored endpoint](../examples/hosted.yaml) without requiring a placeholder integration.
+The [text task](../examples/text-benchmark.yaml) and [native verifier](../examples/benchmark.yaml) share one fictional provider. Test that the verifier requires x86-64 and that text tasks allow either architecture. The [minimal endpoint](../examples/minimal-endpoint.yaml) omits monitoring entirely. Compare its status with the [monitored endpoint](../examples/hosted.yaml) without requiring a placeholder integration.
 
 For each new integration, verify the specific behavior it introduces and preserve the common plan, archive, attribution and failure rules. Where the application cannot reproduce required conditions, explain the limitation during validation.

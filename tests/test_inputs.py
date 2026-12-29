@@ -289,3 +289,29 @@ def test_all_exported_schemas():
     data["endpoint"]["api_key"] = "private"
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(data, EndpointProfile.model_json_schema())
+
+
+def test_one_benchmark_host_can_use_multiple_inference_endpoints():
+    from llm_analysis.cli import parser
+    from llm_analysis.config import Inventory
+    from llm_analysis.installation import Installation
+
+    setup = read_config(EXAMPLES / "installation.yaml")
+    assert len(Installation.model_validate(setup).endpoints) == 2
+    with pytest.raises(ValidationError):
+        Installation.model_validate(
+            {**setup, "remotes": {"elsewhere": {"host": "other", "root": "/tmp"}}}
+        )
+    inventory = read_config(EXAMPLES / "workers.yaml")
+    inventory["workers"].append({**inventory["workers"][0], "id": "second"})
+    with pytest.raises(ValidationError):
+        Inventory.model_validate(inventory)
+    for cmd in (
+        ["serve-worker"],
+        ["worker-channel"],
+        ["worker-storage"],
+        ["storage", "--worker", "other"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            parser().parse_args(cmd)
+        assert exc.value.code == 2

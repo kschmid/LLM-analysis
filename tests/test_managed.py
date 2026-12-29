@@ -23,7 +23,6 @@ from llm_analysis.storage import bind_storage, verify
     [
         "archive",
         "state",
-        ".llm-worker",
         ".trials",
         "artifacts/datasets",
         ".llm-analysis-locks",
@@ -67,7 +66,7 @@ def test_other_registered_root_and_normalization(tmp_path, name):
     "invalid",
     [
         {"scheduler_state": "ARCHIVE/somewhere"},
-        {"scheduler_state": ".LLM-WORKER"},
+        {"scheduler_state": ".TRIALS"},
         {"archive": ".LLM-Analysis-LOCKS"},
         {"archive": "RÉSUMÉ", "derived": "re\u0301sume\u0301/data"},
     ],

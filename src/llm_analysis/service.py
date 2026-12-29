@@ -224,7 +224,7 @@ class SchedulerService:
 
     def _interrupt(self) -> None:
         for active in self.engine.running:
-            if active.stop and active.id in self.pending and not active.claim.remote:
+            if active.stop and active.id in self.pending:
                 issued, task = self.pending[active.id]
                 # Apply the durable instruction to the runner's private copy.
                 issued.stop = active.stop
@@ -263,7 +263,7 @@ class SchedulerService:
                         self.closing = True
                         return
                 if self.engine.draining:
-                    await self.transaction(self.engine.samples)
+                    await self.transaction(self.engine.sample)
             while not self.stopping:
                 async with self.serial:
                     if self.stopping or self.engine.draining:

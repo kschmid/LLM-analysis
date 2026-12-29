@@ -550,24 +550,15 @@ def _safe_run(root: Path, run: str) -> Path:
     return root / run
 
 
-def worker_storage(root: Path, layout: Storage) -> None:
-    """An incomplete pre-upgrade scheduler snapshot must not become a worker."""
-    base = root.resolve()
-    local(base, ".llm-worker", "registration.json")
-    for marker in ("current.json", "initialized", "plans", "coordinator.json"):
-        if local(base, layout.scheduler_state, marker).exists():
-            raise Conflict("Use a dedicated worker storage root")
-
-
 class Authority(Versioned):
-    role: Literal["scheduler", "worker"]
+    role: Literal["scheduler"]
     instance: Name
 
 
 def volumes(
     root: Path,
     layout: Storage,
-    role: Literal["scheduler", "worker"] | None = None,
+    role: Literal["scheduler"] | None = None,
     *,
     publish: bool = False,
     expected: Authority | None = None,
@@ -587,41 +578,24 @@ def volumes(
     prior = checked(state_id, Authority) if state_id.exists() else None
     identity = reference or prior
     if not identity and not publish:
-        if any(
-            local(base, name, ".llm-analysis-volume.json").exists()
-            for name in (layout.archive, ".llm-worker")
-        ):
+        if local(base, layout.archive, ".llm-analysis-volume.json").exists():
             raise IntegrityError("Missing state for a previously registered storage volume")
         return None
     if identity and role and identity.role != role:
-        raise Conflict("Storage volume belongs to a different scheduler or worker role")
+        raise Conflict("Storage volume belongs to a different scheduler")
     if not identity:
         assert role
-        instance = (
-            read_json(local(base, ".llm-worker", "registration.json")).get("instance")
-            if role == "worker"
-            else new_id("volume")
-        )
-        if not isinstance(instance, str):
-            raise IntegrityError("Missing registration identity")
+        instance = new_id("volume")
         identity = Authority(role=role, instance=instance)
     if reference and reference != prior:
         raise IntegrityError("Restore the original scheduler state volume")
-    if identity.role == "scheduler":
-        peer = local(base, layout.archive)
-        if not local(state, "current.json").is_file():
-            raise IntegrityError("Missing scheduler snapshot on bound storage")
-    else:
-        peer = local(base, ".llm-worker")
-        if (
-            not local(peer, "registration.json").is_file()
-            or read_json(peer / "registration.json").get("instance") != identity.instance
-        ):
-            raise IntegrityError("Missing worker registration on bound storage")
+    peer = local(base, layout.archive)
+    if not local(state, "current.json").is_file():
+        raise IntegrityError("Missing scheduler snapshot on bound storage")
     peer_id = local(peer, ".llm-analysis-volume.json")
     counterpart = checked(peer_id, Authority) if peer_id.exists() else None
     if counterpart != identity and (reference or counterpart or role is None):
-        raise IntegrityError("Restore the original archive or worker volume")
+        raise IntegrityError("Restore the original archive volume")
     if publish:
         for record in (state_id, peer_id, marker):
             if not record.exists():

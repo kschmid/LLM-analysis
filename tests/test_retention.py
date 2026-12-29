@@ -413,7 +413,7 @@ def test_only_cannot_write_into_unselected_input(request, tmp_path):
 
 @pytest.mark.parametrize(
     "relative",
-    ["archive", "state", "artifacts/datasets", ".llm-worker", ".trials", ".llm-analysis-locks"],
+    ["archive", "state", "artifacts/datasets", ".trials", ".llm-analysis-locks"],
 )
 def test_lock_paths_may_not_write_into_managed_trees(request, tmp_path, relative):
     from llm_analysis.bench.prepare import initialize

@@ -2,21 +2,21 @@
 
 LLM Analysis is designed to compare language model deployments across machines, engine versions, quantizations and hosted APIs. A saved measurement should let you reassess a result even after the original endpoint goes offline.
 
-**Version 0.8.5** includes the shared scheduler, filesystem archives, [base measurements](docs/measurements.md) and [offline evaluation](docs/comparison.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. [Manage shared storage](docs/storage.md) to initialize a set of releases or inspect which plans and archives use an artifact. [Run prepared benchmarks](docs/execution.md) with an external Harbor or EvalScope installation on a compatible Linux worker. The scheduler checks native grades against the requests and records [per-item results and attempt summaries](docs/storage.md#read-results-and-attempts), including [vision and SciCode-Verified grades](docs/execution.md#evalscope-grading) and [LOCA episodes](docs/execution.md#loca-episodes).
+**Version 0.9.0** includes the shared scheduler, filesystem archives, [base measurements](docs/measurements.md) and [offline evaluation](docs/comparison.md). The offline example exercises the scheduler without an endpoint. The base client makes HTTP requests only for applied jobs. The [preparation guide](docs/initialization.md) covers native benchmark definitions, dataset snapshots and Docker image initialization. [Manage shared storage](docs/storage.md) to initialize a set of releases or inspect which plans and archives use an artifact. [Run prepared benchmarks](docs/execution.md) with an external Harbor or EvalScope installation on a compatible Linux host. The scheduler checks native grades against the requests and records [per-item results and attempt summaries](docs/storage.md#read-results-and-attempts), including [vision and SciCode-Verified grades](docs/execution.md#evalscope-grading) and [LOCA episodes](docs/execution.md#loca-episodes).
 
 ## Install
 
-Use Python 3.11 or newer on Linux or macOS with a local filesystem. From the repository root choose the installation for each machine. Use pip in a virtual environment or let uv create one. Use the same release across workers.
+Use Python 3.11 or newer on Linux or macOS with a local filesystem. Choose the extras needed on the benchmark machine. Use pip in a virtual environment or let uv create one.
 
 | Work on this machine | pip | uv |
 | --- | --- | --- |
-| Coordinator, offline analysis, HTTP client, EvalScope without a sandbox | `python -m pip install .` | `uv sync --locked --no-dev` |
+| Scheduler, offline analysis, HTTP client, EvalScope without a sandbox | `python -m pip install .` | `uv sync --locked --no-dev` |
 | A with a local tokenizer JSON file | `python -m pip install '.[tokenizer]'` | `uv sync --locked --no-dev --extra tokenizer` |
 | B with a sandboxed EvalScope task | `python -m pip install '.[evalscope]'` | `uv sync --locked --no-dev --extra evalscope` |
 | B with Harbor | `python -m pip install '.[harbor]'` | `uv sync --locked --no-dev --extra harbor` |
 | Both B adapters and a local tokenizer | `python -m pip install '.[bench,tokenizer]'` | `uv sync --locked --no-dev --extra bench --extra tokenizer` |
 
-The `bench` extra includes both sets of worker helpers. Install [external applications](docs/initialization.md) in separate environments on compatible Linux workers. The extras never install those applications or a container runtime. A deployment needs only the capabilities used by its selected jobs. The source and dependency inventory in each attempt identifies the installation. For development, follow the [test instructions](docs/core.md#development).
+The `bench` extra includes both sets of framework helpers. Install [external applications](docs/initialization.md) in separate environments on the local Linux benchmark host. The extras never install those applications or a container runtime. A deployment needs only the capabilities used by its selected jobs. The source and dependency inventory in each attempt identifies the installation. For development, follow the [test instructions](docs/core.md#development).
 
 ## Run the offline example
 
@@ -68,8 +68,8 @@ The machine or VM is the trust boundary. Keep private profiles in the Git-ignore
 These synthetic YAML files illustrate the configuration format. The domains are placeholders and the benchmarks are fictional. No live service or local installation is required to read the examples.
 
 - **A** · The [hosted endpoint profile](examples/hosted.yaml) declares 65,536 tokens for one request and 16,384 per request at six concurrent requests. A CPU-only client can probe these boundaries.
-- **B** · Start with [one task](examples/single-task.yaml) or a [mixed plan](examples/plan.yaml) that repeats a whole benchmark twice and two selected tasks four times each. The scheduler uses a separate [worker inventory](examples/workers.yaml). Only worker-b meets the [native verifier requirements](examples/benchmark.yaml). Either worker can run the [text tasks](examples/text-benchmark.yaml).
-- **Remote workers** · A [coordinator configuration](examples/remote-installation.yaml) connects to two Linux workers. The [worker guide](docs/remote.md) covers assignment, credentials, transfers and recovery.
+- **B** · Start with [one task](examples/single-task.yaml) or a [mixed plan](examples/plan.yaml) that repeats a whole benchmark twice and two selected tasks four times each. The scheduler uses a separate [worker inventory](examples/workers.yaml). The example host supports the [native verifier](examples/benchmark.yaml) and [text tasks](examples/text-benchmark.yaml).
+- **One host** · Run the scheduler, tests, containers and storage on the benchmark machine. Submit one plan per inference endpoint. All plans share the same local resource limits.
 - **Scheduler** · The [resource policy](examples/resources.yaml) sets headroom, a configurable multiplier for measured peaks and fallback estimates. The [reservation rules](architecture/B-ESTABLISHED-BENCHMARKING.md#4-resource-management) apply across plans sharing a worker. See [resource evidence](docs/resources.md) for admission, pressure and calibration.
 - **Timed tasks** · The [timed plan](examples/timed-plan.yaml) requests six concurrent jobs. Each [inference-heavy agent](examples/timed-benchmark.yaml) gets the endpoint to itself, then ordinary text jobs can overlap. See [endpoint sharing](docs/core.md#endpoint-sharing).
 - **Environments** · The [environment policy](examples/environments.yaml) keeps the infrastructure offline during execution. A local protocol with a separate offline verifier can use a [frozen wheel repository](docs/mirrors.md). The [synthetic resolution examples](examples/network-resolution.yaml) show how a public agent can have an offline verifier and how explicit permissions differ from defaults. See [environment and image management](architecture/B-ESTABLISHED-BENCHMARKING.md#5-environment-and-image-management).

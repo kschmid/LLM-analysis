@@ -22,14 +22,14 @@ from .base.settings import MeasurementProfile
 from .bench.collection import Collection, initialize_set
 from .config import Plan, Resources, Storage
 from .execution import simulated_usage
-from .files import Conflict, CoreError, Invalid, load_config, loads, validate
+from .files import Conflict, CoreError, Invalid, load_config, validate
 from .generation import RequestWindow
 from .installation import SCHEMAS, load_maintenance, load_workspace
 from .monitoring import Reading
 from .planning import Job, Resolved
 from .protocols import Artifacts, Result
 from .resources import Observation
-from .retention.model import Query, WorkerRequest
+from .retention.model import Query
 from .scheduler import Scheduler
 from .service import Request, address, request
 from .state import FINISHED, LivePlan, Receipt, ReceiptEnvelope, Snapshot
@@ -118,16 +118,9 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "serve", help="run the foreground scheduler for the configured installation"
     )
-    worker = commands.add_parser(
-        "serve-worker", help="execute work for one scheduler on this machine"
-    )
-    worker.add_argument("--worker", required=True)
-    commands.add_parser("worker-channel", help="bridge an SSH connection to the local worker")
-    commands.add_parser("worker-storage", help="handle a single offline worker maintenance request")
     maintenance = commands.add_parser(
         "storage", help="inventory storage or preview one targeted action"
     )
-    maintenance.add_argument("--worker", metavar="ID")
     maintenance.add_argument("--json", action="store_true")
     maintenance.add_argument("--apply", action="store_true")
     actions = maintenance.add_mutually_exclusive_group()
@@ -324,7 +317,7 @@ async def _wait(root: Path, target: str, action: str) -> dict:
         )
         if action == "pause" and target == "all":
             if any(p["blocker"] == "uncertain_ownership" for p in info["plans"]):
-                raise Conflict("Cannot confirm that all workers have stopped")
+                raise Conflict("Cannot confirm that all local jobs have stopped")
             if not info["draining"]:
                 raise Conflict("Global pause was released by another client")
             if all(p["state"] == "paused" for p in info["plans"]) and info["draining"]:
@@ -332,7 +325,7 @@ async def _wait(root: Path, target: str, action: str) -> dict:
         elif info["state"] in FINISHED or (action == "pause" and info["state"] == "paused"):
             return info
         elif action != "submit" and info.get("blocker") == "uncertain_ownership":
-            raise Conflict("Cannot confirm worker ownership")
+            raise Conflict("Cannot confirm local job ownership")
         elif action == "pause" and info["state"] == "running":
             raise Conflict("Pause was released by another client")
         await asyncio.sleep(0.2)
@@ -349,16 +342,7 @@ async def _submit(args: argparse.Namespace, config: Path) -> int:
         from .execution import Usage
 
         usage: Usage = simulated_usage
-        if workspace.remotes:
-            from .remote.coordinator import Cluster
-
-            records = await Cluster(workspace, args.root).preview()
-
-            def available(worker):
-                return records[worker.id]
-
-            usage = available
-        elif workspace.prepared:
+        if workspace.prepared:
             from .bench.qualification import Qualification
 
             qualified = Qualification(workspace, args.root)
@@ -484,16 +468,9 @@ async def run(args: argparse.Namespace) -> int:
                 params.update(operation=operation, kind=kind, key=value)
         query = validate(Query, params)
         maintenance = load_maintenance(config) if args.config or config.exists() else None
-        report = manage(args.root, query, maintenance, worker_id=args.worker)
+        report = manage(args.root, query, maintenance)
         _json(report)
         return 1 if report.get("blockers") else 0
-    elif action == "worker-storage":
-        from .retention.manage import MAX_REQUEST, worker
-
-        raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
-        if len(raw) > MAX_REQUEST:
-            raise Invalid("Worker maintenance request exceeds limit")
-        _json(worker(args.root, validate(WorkerRequest, loads(raw))))
     elif action == "verify":
         manifest = verify(args.directory)
         print(f"Verified {manifest.run_id}  {len(manifest.files)} files")
@@ -520,14 +497,6 @@ async def run(args: argparse.Namespace) -> int:
 
         update_profile(args.archive, args.attempt, args.profile, args.output, root=args.root)
         print(f"Wrote {args.output}")
-    elif action == "serve-worker":
-        from .remote.agent import Agent
-
-        await Agent(load_workspace(config), args.root, args.worker).serve(signals=True)
-    elif action == "worker-channel":
-        from .remote.link import bridge
-
-        bridge(args.root)
     elif action == "serve":
         service = application(load_workspace(config), args.root)
         await service.serve(signals=True)

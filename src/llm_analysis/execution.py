@@ -17,7 +17,7 @@ from .planning import Job, Protocol
 from .pressure import measure, required_missing
 from .protocols import Fixtures, Result
 from .resources import Observation, Sample, total, zero
-from .state import Active, ExecutionTime
+from .state import Active
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,6 @@ class Outcome:
     result: Result
     observations: list[Observation] = field(default_factory=list)
     files: dict[str, str] | None = None
-    interval: ExecutionTime | None = None
 
 
 def interrupted(job: Job, protocol: Protocol | None, *, operator: bool) -> Outcome:
@@ -180,7 +179,7 @@ class FixtureRunner:
 
     @staticmethod
     def recover(active: Active, job: Job, native: Path) -> Outcome | None:
-        """A verdict can reach disk just before the coordinator receives the report."""
+        """A verdict can reach disk just before the scheduler records the result."""
         path = native / "result.json"
         if not path.exists():
             return None

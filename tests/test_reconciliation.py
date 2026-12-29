@@ -136,7 +136,7 @@ def test_runner_cannot_edit_the_plan(engine, single):
         assert engine.specs[pid].plan.entries[0].tasks
         assert engine.specs[pid].jobs[0].generation.reasoning_effort == "medium"
         assert engine.workspace.profile(EP).endpoint.model == "example-text"
-        assert engine.workspace.workers[w.worker.id].capacity.cpu_vcpu != 100
+        assert engine.workspace.worker.capacity.cpu_vcpu != 100
         assert engine.specs[pid].protocols["example-text"].definition.revision == "demo-1"
         assert engine.finish(w.active, PASS)
 

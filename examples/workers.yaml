@@ -1,15 +1,10 @@
-# One scheduler manages both synthetic workers for A and B. Verify capabilities on the workers at admission.
+# One simulated local benchmark host. Endpoint profiles are independent.
 resource_policy: resources.yaml
 environment_policy: environments.yaml
 recovery_policy: recovery.yaml
 storage_policy: storage.yaml
 workers:
-  - id: worker-a
-    os: linux
-    arch: arm64
-    capacity: {cpu_vcpu: 8, memory_mib: 24576, disk_mib: 102400}
-    capabilities: [isolated_execution, enforce_no_swap]
-  - id: worker-b
+  - id: local
     os: linux
     arch: x86_64
     capacity: {cpu_vcpu: 12, memory_mib: 49152, disk_mib: 204800}

@@ -159,6 +159,7 @@ def test_resolve_only_selected_native_budget_and_hardware(
     initialize()
     original = output.read_bytes()
     ws = prepared_workspace(tmp_path, output)
+    ws.worker.arch = arch
     runner = NativeRunner(ws, root)
     runner.runtime.verify()
     plan = Plan.model_validate({"benchmarks": [{"name": "suite", "tasks": ["blue"]}]})
@@ -169,7 +170,7 @@ def test_resolve_only_selected_native_budget_and_hardware(
         item = engine.issue()
         assert item.job.generation.published_token_limits[0].revision == (revision or "r1")
         assert item.protocol.definition.generation.published_token_limits[0].revision == revision
-        assert item.active.claim.worker == ("worker-a" if arch == "arm64" else "worker-b")
+        assert item.active.claim.worker == ws.worker.id
         manifest = ws.prepared["suite"][0].manifest
         relay.compatible(item.profile, item.job.generation, manifest, task="blue")
         for task in ("red", "absent", None):

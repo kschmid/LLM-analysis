@@ -19,8 +19,8 @@ from llm_analysis.bench.models import Recipe
 from llm_analysis.bench.prepare import initialize
 from llm_analysis.config import Plan, Storage
 from llm_analysis.files import Invalid, file_digest, load_config, read_config, write_json
+from llm_analysis.host import client_error
 from llm_analysis.installation import load_workspace
-from llm_analysis.remote.checks import client_error
 from llm_analysis.scheduler import Scheduler
 
 
@@ -43,7 +43,7 @@ from llm_analysis.provenance import runtime
 from llm_analysis.render import page
 from llm_analysis.installation import load_workspace
 directory=Path(sys.argv[2])
-for name in ("installation","base-installation","remote-installation"):
+for name in ("installation","base-installation"):
     load_workspace(directory/(name+".yaml"))
 parser().parse_args(["schema","result"])
 assert page(directory/"comparison.json").html()
@@ -187,7 +187,6 @@ def test_worker_with_broken_tokenizer_keeps_other_endpoints_usable(tmp_path, mon
     from types import ModuleType, SimpleNamespace
 
     from llm_analysis.provenance import runtime
-    from llm_analysis.remote.checks import describe
 
     bad = ModuleType("tokenizers")
     if broken == "partial":
@@ -214,8 +213,8 @@ def test_worker_with_broken_tokenizer_keeps_other_endpoints_usable(tmp_path, mon
         .model_copy(update={"id": "other"})
     )
     runtime.cache_clear()
-    sample = describe(workspace, next(iter(workspace.workers.values())), "worker", None)
-    assert sample.unavailable == {"sample": "missing_tokenizers_package"}
+    assert client_error(workspace.profile("sample")) == "missing_tokenizers_package"
+    assert client_error(workspace.profile("other")) is None
     assert client_error(workspace.profile("sample"), tokenizer=False) is None
 
 
@@ -316,77 +315,6 @@ def test_tokenizer_disappears_after_reservation(tmp_path):
         assert outcome.result.grade_validity == "ungraded"
         assert outcome.result.category == "configuration_error"
         engine.finish(work.active, outcome)
-
-
-@pytest.mark.parametrize("kind", ["disappeared", "changed"])
-@pytest.mark.parametrize("sample_before_start", [True, False])
-def test_remote_tokenizer_change_blocks_only_a_before_launch(tmp_path, kind, sample_before_start):
-    import asyncio
-
-    from test_remote import pair
-
-    from llm_analysis.execution import simulated_usage
-    from llm_analysis.remote.protocol import Dispatch, Request, ticket
-
-    t = pytest.importorskip("tokenizers")
-    path = tmp_path / "vocab.json"
-    t.Tokenizer(t.models.WordLevel(vocab={"[UNK]": 0}, unk_token="[UNK]")).save(str(path))
-    original = path.read_bytes()
-    ws = load_workspace(
-        configuration(
-            tmp_path / "client",
-            endpoint={
-                "interface": {
-                    "tokenizer": "tokenizers",
-                    "tokenizer_file": str(path),
-                    "tokenizer_sha256": file_digest(path),
-                }
-            },
-        )
-    )
-    agent, cluster, _ = pair(ws, tmp_path)
-    assert cluster.local.base is None and agent.executor.base is not None
-    agent.executor.usage = simulated_usage
-    agent.restore()
-    engine = cluster.engine
-    plan = load_config(EXAMPLES / "base-plan.yaml", Plan)
-    expected = "missing_tokenizer_file" if kind == "disappeared" else "tokenizer_checksum_mismatch"
-
-    async def verify():
-        with engine.ownership():
-            cluster.coordinator(preview=False)
-            await cluster.refresh(agent.worker.id)
-            assert not agent.usage.agent.unavailable
-            engine.submit(plan, "sample")
-            work = engine.issue()
-            assert work and work.active.claim.remote
-            previous = await asyncio.to_thread(agent.reading)
-            if kind == "disappeared":
-                path.unlink()
-            else:
-                path.write_bytes(b"x" * len(original))
-            if sample_before_start:
-                agent.refresh()
-                assert agent.usage.agent.unavailable == {"sample": expected}
-            request = Request(
-                action="dispatch", launch=Dispatch.from_work(work, True), ticket=ticket(work.active)
-            )
-            with pytest.raises(Invalid):
-                await agent.handle(request)
-            assert not agent.entries and not list(agent.live.iterdir())
-            assert not agent.recovering and agent.usage.connection_error is None
-            assert agent.usage.agent.unavailable == {"sample": expected}
-            # A monitor poll taken before dispatch cannot clear a later
-            # per-endpoint diagnosis or advance the age of host data.
-            agent.refresh(previous)
-            assert agent.usage.agent.unavailable == {"sample": expected}
-            if not sample_before_start:
-                assert agent.sample_time == previous[0]
-            path.write_bytes(original)
-            agent.refresh()
-            assert not agent.usage.agent.unavailable and not agent.recovering
-
-    asyncio.run(verify())
 
 
 def test_idle_trial_directory_does_not_activate_native_runner(tmp_path):

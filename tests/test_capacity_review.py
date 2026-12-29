@@ -486,43 +486,6 @@ def test_review_source_remains_pinned_during_pause_and_after_publication(tmp_pat
     assert preview["blockers"] and not preview["applied"]
 
 
-@pytest.mark.parametrize("conditional", [False, True])
-def test_worker_uses_the_verified_decision_without_coordinator_paths(setup, tmp_path, conditional):
-    from dataclasses import replace
-
-    from test_remote import pair, remote_submit, running, wait_for
-
-    from llm_analysis.files import canonical
-
-    ws = load_workspace(setup)
-    agent, cluster, link = pair(replace(ws, capacity_reviews={}) if conditional else ws, tmp_path)
-    cluster.engine.workspace = replace(
-        cluster.engine.workspace, capacity_reviews=ws.capacity_reviews if conditional else {}
-    )
-    agent.executor.base.transport = httpx.MockTransport(Overlap())
-    agent.executor.usage = simulated_usage
-
-    async def perform():
-        async with running(agent, cluster):
-            pid = await remote_submit(cluster, plan(), SAMPLE)
-            await wait_for(lambda: pid not in cluster.engine.plans, seconds=75)
-            engine = cluster.engine
-            assert engine.archive.verify(pid).status == "completed"
-            index = read_json(next(engine.archive.folder(pid).rglob("index.json")))
-            if conditional:
-                assert index["capacity_review"]["outcome"] == "inherited"
-            else:
-                assert "capacity_review" not in index and len(index["verified_points"]) == 2
-            called = next(cmd for cmd in link.calls if cmd.action == "dispatch")
-            serialized = canonical(called.model_dump())
-            assert (b"complete_diff_sha256" in serialized) == conditional
-            assert b"temporary-secret" not in serialized
-            assert str(tmp_path).encode() not in serialized
-            await wait_for(lambda: not agent.entries)
-
-    asyncio.run(perform())
-
-
 @pytest.mark.parametrize(
     "when,reason",
     [

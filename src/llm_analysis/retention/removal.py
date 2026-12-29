@@ -86,9 +86,7 @@ def retire(
     return report
 
 
-def remove_run(
-    catalog: Inventory, query: Query, *, pending: bool = False, configured: bool = False
-) -> dict:
+def remove_run(catalog: Inventory, query: Query, *, configured: bool = False) -> dict:
     key = query.key
     assert key
     refs = catalog.refs.uses("run", key)
@@ -99,8 +97,6 @@ def remove_run(
         blocked.append("referenced_by_archive")
     if catalog.refs.legacy_measurements:
         blocked.append("legacy_measurement_inputs_unknown")
-    if pending:
-        blocked.append("unconfirmed_worker_retirement")
     folder = local(catalog.archive.root, key)
     marker = local(folder.parent, ".retiring", key + ".json")
     if key not in catalog.runs and not marker.exists():

@@ -25,7 +25,7 @@
       "task": "short-answer",
       "repetition": 1,
       "attempt": 2,
-      "worker": "worker-a",
+      "worker": "local",
       "phase": "inference",
       "elapsed_seconds": 30,
       "timeout_seconds": null,
@@ -55,7 +55,7 @@
   ],
   "workers": [
     {
-      "id": "worker-a",
+      "id": "local",
       "cpu_vcpu": {
         "available": 5.85,
         "reserved": 0.65,

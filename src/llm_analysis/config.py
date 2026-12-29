@@ -482,17 +482,11 @@ class Worker(Processor):
 
 
 class Inventory(Versioned):
-    workers: list[Worker] = Field(min_length=1)
+    workers: list[Worker] = Field(min_length=1, max_length=1)
     resource_policy: Text
     storage_policy: Text
     recovery_policy: Text
     environment_policy: Text | None = None
-
-    @model_validator(mode="after")
-    def distinct(self) -> Self:
-        if len({w.id for w in self.workers}) != len(self.workers):
-            raise ValueError("duplicate worker ID")
-        return self
 
 
 class Headroom(Schema):
@@ -604,8 +598,7 @@ class Storage(Versioned):
             path = PurePosixPath(raw)
             key = path_key(path)
             if key.parts and (
-                key.parts[0].startswith(".llm-analysis-")
-                or key.parts[0] in {".llm-worker", ".trials"}
+                key.parts[0].startswith(".llm-analysis-") or key.parts[0] == ".trials"
             ):
                 raise ValueError("reserved scheduler metadata path")
             if path.is_absolute() or ".." in path.parts or raw != str(path) or not path.parts:

@@ -78,8 +78,6 @@ dist/
 !/examples/scicode-recipe.yaml
 !/examples/loca-recipe.yaml
 !/examples/measurebench-recipe.yaml
-/.llm-worker/
-!/examples/remote-installation.yaml
 /.llm-analysis-*
 !/examples/init-set.yaml
 !/examples/policies/benchmark.yaml

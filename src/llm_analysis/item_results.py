@@ -125,11 +125,11 @@ def inventories(
     }
 
 
-def context(row: Row, number: int | None, clock: str | None) -> Row:
+def context(row: Row, number: int | None) -> Row:
     return {
         **{k: row.get(k) for k in SHARED},
         "plan_id": row["run_id"],
-        "clock": clock or ("coordinator" if number else None),
+        "clock": "coordinator" if number else None,
         "timing_scope": "attempt" if number else "source" if row["status"] == "reused" else None,
         "attempt_number": number,
         **{
@@ -139,14 +139,12 @@ def context(row: Row, number: int | None, clock: str | None) -> Row:
     }
 
 
-def unscored(
-    row: Row, number: int | None, clock: str | None, kind: str, job: Job, final: bool
-) -> Row:
+def unscored(row: Row, number: int | None, kind: str, job: Job, final: bool) -> Row:
     """Measurements and unsplittable historical units do not imply individual grades."""
     measured = row["grade_validity"] == "not_applicable"
     graded = kind == "measurement" and row["grade_validity"] == "valid"
     return {
-        **context(row, number, clock),
+        **context(row, number),
         "record_kind": kind,
         "item_id": job.task if kind == "measurement" else None,
         "fingerprint": job.task_checksum if kind == "measurement" else None,
@@ -169,7 +167,7 @@ def unscored(
 def reference(row: Row, expected: dict[str, str]) -> Iterator[Row]:
     for key, sha in (expected or {"": ""}).items():
         yield {
-            **context(row, None, None),
+            **context(row, None),
             "record_kind": "reference",
             "item_id": key,
             "fingerprint": sha,
@@ -215,11 +213,10 @@ def items(
         receipt = (
             checked(folder / "attempts" / f"{ref.id}.json", Receipt, ref.checksum) if ref else None
         )
-        clock = receipt.clock if receipt else None
         number = seq if receipt else None
         if not inventory or not expected:
             kind = "measurement" if not inventory else "unknown_unit"
-            yield unscored(row, number, clock, kind, job, seq == len(progress.attempts))
+            yield unscored(row, number, kind, job, seq == len(progress.attempts))
             continue
         index: Row = {}
         calls: dict[int, Row] = {}
@@ -253,7 +250,7 @@ def items(
         }
         for key, grade in grades.items():
             verified[key].append(grade)
-        per_attempt.append((context(row, number, clock), grades))
+        per_attempt.append((context(row, number), grades))
 
     # Keep one batch in memory. A later retry can change selection of earlier grades.
     selected = {

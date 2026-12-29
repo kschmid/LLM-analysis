@@ -296,7 +296,7 @@ def test_shared_agent_and_verifier_are_split_by_native_clock(native_job, series,
 
 
 def test_worker_credit_cannot_survive_release_or_offset_retry(native_job, workspace):
-    worker = workspace.workers["worker-a"]
+    worker = workspace.worker
     first = reservation(worker, "plan", native_job, workspace.resources, {})
     first.assigned_attempt = "attempt-1"
     held = reserved([first])
@@ -594,7 +594,7 @@ def test_writes_during_trial_scan_cannot_borrow_host_headroom(
     from llm_analysis.bench import qualification
     from llm_analysis.resources import headroom, worker_blocker, zero
 
-    worker = workspace.workers["worker-a"].model_copy(deep=True)
+    worker = workspace.worker.model_copy(deep=True)
     worker.capacity.cpu_vcpu = 20
     worker.capacity.memory_mib = 65536
     worker.capacity.disk_mib = 32768
@@ -699,7 +699,7 @@ def test_transient_private_write_invisible_to_host_cannot_credit_other_users(
     from llm_analysis.bench import qualification
     from llm_analysis.resources import zero
 
-    worker = workspace.workers["worker-a"]
+    worker = workspace.worker
     runtime = qualification.Qualification(workspace, tmp_path)
     runtime.meters = {"id": sampling.Meter(42, 1, None, (tmp_path,))}
     runtime.measured = {"id": (time.monotonic(), zero())}

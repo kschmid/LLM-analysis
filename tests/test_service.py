@@ -253,8 +253,7 @@ def test_service_with_local_measurement_runner(config, workspace):
         file = config / "measurements.yaml"
         source = file.read_bytes()
         plan = load_config(file, Plan)
-        workspace.workers.pop("worker-b")
-        worker = workspace.workers["worker-a"]
+        worker = workspace.worker
         worker.capacity.cpu_vcpu = 2
         worker.capacity.memory_mib = 3500
         worker.capacity.disk_mib = 1024

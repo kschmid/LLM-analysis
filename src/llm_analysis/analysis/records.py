@@ -104,7 +104,7 @@ class Measurement:
                 "attempt": job.receipt.active.id,
                 "started_at": job.receipt.started_at,
                 "finished_at": job.receipt.finished_at,
-                "worker_clock": job.receipt.clock,
+                "worker_clock": None,
                 "reused": bool(job.status.reused),
             }
             for job in self.jobs

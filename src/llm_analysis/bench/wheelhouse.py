@@ -35,7 +35,7 @@ def normalized(name: str) -> str:
 
 
 def validate_plan(unit: Unit, repo: WheelRepository) -> Plan:
-    """Check a shipped resolution. Coordinators need no worker-side packaging library."""
+    """Check a shipped resolution. Offline inspection does not require the packaging library."""
     policy = unit.network.get("verifier", {})
     plan = Plan.model_validate(policy.get("wheelhouse"))
     if (

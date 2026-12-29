@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
 
-from pydantic import Field, field_validator
+from pydantic import Field
 
 from .base.corpus import Corpus, generate
 from .base.review import EngineeringReview, PreparedReview, ReviewSource
@@ -40,31 +40,6 @@ class Replay(Schema):
     attempt_id: Name
 
 
-class Remote(Schema):
-    """Transport locations stay in the local installation and never enter a plan."""
-
-    host: Name
-    root: Text
-    executable: Text = "llm-analysis"
-    ssh_config: Text | None = None
-    timeout_seconds: int = Field(default=15, ge=1, le=600)
-    poll_seconds: int = Field(default=2, ge=1, le=60)
-
-    @field_validator("root")
-    @classmethod
-    def absolute_root(cls, value: str) -> str:
-        if not Path(value).is_absolute():
-            raise ValueError("Worker root must be an absolute path")
-        return value
-
-    @field_validator("root", "executable", "ssh_config")
-    @classmethod
-    def clean_path(cls, value: str | None) -> str | None:
-        if value is not None and (value.startswith("-") or any(ord(c) < 32 for c in value)):
-            raise ValueError("Invalid worker location")
-        return value
-
-
 class Installation(Versioned):
     inventory: Text
     capacity_reviews: dict[Name, ReviewSource] = Field(default_factory=dict)
@@ -76,7 +51,6 @@ class Installation(Versioned):
     fixtures: Text | None = None
     suites: list[Text] = Field(default_factory=list)
     prepared: list[Binding] = Field(default_factory=list)
-    remotes: dict[Name, Remote] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -86,7 +60,7 @@ class Workspace:
     endpoints: dict[str, EndpointProfile]
     definitions: dict[str, Definition]
     suites: dict[str, Suite]
-    workers: dict[str, Worker]
+    worker: Worker
     resources: Resources
     recovery: Recovery
     storage: Storage
@@ -96,8 +70,7 @@ class Workspace:
     measurements: MeasurementProfile | None = None
     replay: Replay | None = None
 
-    prepared: dict[str, tuple[Locked, Path | None]] = field(default_factory=dict)
-    remotes: dict[str, Remote] = field(default_factory=dict)
+    prepared: dict[str, tuple[Locked, Path]] = field(default_factory=dict)
     replay_run: str | None = None
     corpus_digest: str | None = None
     capacity_reviews: dict[str, PreparedReview] = field(default_factory=dict)
@@ -145,29 +118,20 @@ def _index(root: Path, paths: list[str], model: type[T], key: str) -> dict[str, 
 class Maintenance:
     storage: Storage
     resources: Resources
-    remotes: dict[str, Remote]
     prepared: dict[str, tuple[Locked, Path | None]]
     replay: Replay | None
 
 
-def _inventory(path: Path) -> tuple[Installation, Inventory, dict[str, Worker]]:
+def _inventory(path: Path) -> tuple[Installation, Inventory, Worker]:
     config = load_config(path, Installation)
     root = path.parent
     inventory = load_config(root / config.inventory, Inventory)
-    workers = {w.id: w for w in inventory.workers}
-    for worker in workers.values():
-        if worker.id in config.remotes and "native" in (worker.os, worker.arch):
-            raise Invalid("Declare the remote operating system and architecture explicitly")
-        if worker.os == "native":
-            worker.os = platform.system().lower()
-        if worker.arch == "native":
-            worker.arch = platform.machine().lower()
-    if config.remotes.keys() - workers.keys():
-        raise Invalid("Remote IDs must match the worker inventory")
-    for remote in config.remotes.values():
-        if remote.ssh_config:
-            remote.ssh_config = str((root / remote.ssh_config).resolve())
-    return config, inventory, workers
+    worker = inventory.workers[0]
+    if worker.os == "native":
+        worker.os = platform.system().lower()
+    if worker.arch == "native":
+        worker.arch = platform.machine().lower()
+    return config, inventory, worker
 
 
 def load_maintenance(path: Path) -> Maintenance:
@@ -184,14 +148,13 @@ def load_maintenance(path: Path) -> Maintenance:
     return Maintenance(
         load_config(base / inventory.storage_policy, Storage),
         load_config(base / inventory.resource_policy, Resources),
-        config.remotes,
         native,
         config.replay,
     )
 
 
 def load_workspace(path: Path) -> Workspace:
-    config, inventory, workers = _inventory(path)
+    config, inventory, worker = _inventory(path)
     root = path.parent
     base = (root / config.inventory).parent
     profiles = {}
@@ -217,7 +180,7 @@ def load_workspace(path: Path) -> Workspace:
     native = {}
     for binding in config.prepared:
         saved, venv = prepared(root, binding)
-        if not venv and not config.remotes:
+        if not venv:
             raise Invalid("A local provider requires its external application environment")
         recipe = saved.manifest.recipe
         key = recipe.definition.benchmark
@@ -331,20 +294,19 @@ def load_workspace(path: Path) -> Workspace:
         env = environments.benchmarks.get(name)
         if not env or env.revision != bm.revision or suites[name].revision != bm.revision:
             raise Invalid(f"Missing environment or inconsistent revision for {name}")
-    for worker in workers.values():
-        h = resources.headroom
-        cap = worker.capacity
-        if (
-            cap.cpu_vcpu <= h.cpu_vcpu
-            or cap.memory_mib <= h.memory_mib
-            or cap.disk_mib * (100 - h.disk_percent) < 100
-        ):
-            raise Invalid(f"Headroom exhausts {worker.id}")
+    h = resources.headroom
+    cap = worker.capacity
+    if (
+        cap.cpu_vcpu <= h.cpu_vcpu
+        or cap.memory_mib <= h.memory_mib
+        or cap.disk_mib * (100 - h.disk_percent) < 100
+    ):
+        raise Invalid(f"Headroom exhausts {worker.id}")
     return Workspace(
         profiles,
         definitions,
         suites,
-        workers,
+        worker,
         resources,
         load_config(base / inventory.recovery_policy, Recovery),
         load_config(base / inventory.storage_policy, Storage),
@@ -354,7 +316,6 @@ def load_workspace(path: Path) -> Workspace:
         measurements,
         config.replay,
         native,
-        config.remotes,
         replay_run,
         digest(corpus.model_dump()) if measurements else None,
         reviews,

@@ -45,16 +45,11 @@ class Durations:
     def add(self, spec: Resolved, job: Job, receipt: Receipt) -> None:
         result, active = receipt.result, receipt.active
         claim = active.claim
-        eligible = (
-            receipt.clock != "uncertain"
-            and result.complete
-            and result.category
-            not in (
-                "endpoint_unavailable",
-                "benchmark_defect",
-                "configuration_error",
-                "unknown",
-            )
+        eligible = result.complete and result.category not in (
+            "endpoint_unavailable",
+            "benchmark_defect",
+            "configuration_error",
+            "unknown",
         )
         identity = (
             spec.effective_identity(job, claim.context if claim.reserved_parallelism else None)

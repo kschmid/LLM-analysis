@@ -67,19 +67,14 @@ class Qualification:
     def verify(self) -> None:
         providers: dict[tuple[int, int] | Path, set[str]] = {}
         for locked, venv in self.workspace.prepared.values():
-            if venv:
-                try:
-                    environment = host.environment_key(venv)
-                except OSError:
-                    continue
-                providers.setdefault(environment, set()).add(
-                    locked.manifest.recipe.definition.provider
-                )
+            try:
+                environment = host.environment_key(venv)
+            except OSError:
+                continue
+            providers.setdefault(environment, set()).add(locked.manifest.recipe.definition.provider)
         for name, (locked, venv) in self.workspace.prepared.items():
             m = locked.manifest
             try:
-                if venv is None:
-                    raise Invalid("External application runs on a separate worker")
                 host.isolated(venv)
                 if providers.get(host.environment_key(venv)) != {m.recipe.definition.provider}:
                     raise Invalid(

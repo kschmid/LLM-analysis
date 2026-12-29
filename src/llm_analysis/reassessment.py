@@ -80,7 +80,6 @@ def restore_decisions(
                         kind="successful_run",
                         at=receipt.finished_at,
                         evidence=aid,
-                        clock=receipt.clock,
                         dispatched_at=receipt.active.started_at,
                     )
                 )
@@ -89,7 +88,7 @@ def restore_decisions(
                 Entry(
                     job,
                     receipt.active.claim.sizing,
-                    receipt.received_at or receipt.finished_at,
+                    receipt.finished_at,
                     aid,
                     valid,
                     receipt.observations,

@@ -68,21 +68,6 @@ class Dependencies(Schema):
         return source.setdefault(key, References())
 
 
-class Retirement(Schema):
-    instance: Name
-    attempts: dict[Name, SHA]
-
-
-class WorkerRequest(Versioned):
-    worker: Name
-    owner: Name | None
-    source_sha256: SHA
-    query: Query
-    retirement: Retirement | None = None
-    dependencies: Dependencies
-    disk_percent: float = Field(ge=0, lt=100)
-
-
 def action(query: Query, *, scope: str, refs: References, blockers: list[str], **details) -> dict:
     if query.key is None or query.kind is None:
         raise Invalid("No selected storage target")

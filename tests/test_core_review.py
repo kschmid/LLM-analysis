@@ -80,10 +80,10 @@ def test_oversize_measurement(engine, single):
         assert engine.prepare(single, EP).reuse
 
 
-def test_worker_removed_during_downtime(engine, mixed):
+def test_architecture_changed_during_downtime(engine, mixed):
     with engine.ownership():
         pid = engine.submit(mixed, EP)
-    del engine.workspace.workers["worker-b"]
+    engine.workspace.worker.arch = "arm64"
     with engine.ownership():
         while work := engine.issue():
             engine.finish(work.active, PASS)
@@ -244,7 +244,7 @@ def test_only_overlapping_work_can_shrink_context(engine, single, mixed, reason)
     single.entries[0].parallelism = 2
     with engine.ownership():
         if reason == "unsupported":
-            del engine.workspace.workers["worker-b"]
+            engine.workspace.worker.arch = "arm64"
             mixed.entries[1].repetitions = 1
             mixed.entries[1].tasks = single.entries[0].tasks
             plan = mixed
@@ -255,8 +255,7 @@ def test_only_overlapping_work_can_shrink_context(engine, single, mixed, reason)
             if reason == "lock":
                 engine.workspace.definitions["example-text"].requirements.locks = ["one"]
             if reason == "cpu":
-                del engine.workspace.workers["worker-b"]
-                engine.workspace.workers["worker-a"].capacity.cpu_vcpu = 2.2
+                engine.workspace.worker.capacity.cpu_vcpu = 2.2
             single.entries[0].repetitions = 2
             plan = single
         pid = engine.submit(plan, EP)
@@ -290,8 +289,7 @@ def test_reduced_window_cannot_replace_full_window(engine, single):
 def test_static_capacity_loss_on_restart(engine, single):
     with engine.ownership():
         pid = engine.submit(single, EP)
-    for worker in engine.workspace.workers.values():
-        worker.capacity.cpu_vcpu = 2
+    engine.workspace.worker.capacity.cpu_vcpu = 2
     with engine.ownership():
         info = status(engine, pid)
         assert info["state"] == "incomplete" and "cpu_vcpu" in info["items"][0]["blocker"]

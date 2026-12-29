@@ -61,7 +61,7 @@ def test_required_missing_is_stale_but_not_overload(workspace, tmp_path, monkeyp
     monkeypatch.setattr(execution, "measure", lambda policy: measure(policy, tmp_path))
     monkeypatch.setattr(execution.psutil, "cpu_percent", lambda **kwargs: 0)
     usage = execution.local_usage(tmp_path, pressure=PressurePolicy(require_metrics=True))
-    sample = usage(next(iter(workspace.workers.values())))
+    sample = usage(workspace.worker)
     assert sample.stale and not sample.pressure
     assert set(sample.pressure_report.unavailable) == {"cpu_some", "memory_full", "io_full"}
 

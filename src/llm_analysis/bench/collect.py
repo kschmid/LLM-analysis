@@ -155,8 +155,6 @@ def classify(
         )
     if "request_policy_mismatch" in issues:
         return verdict.unknown("request_policy_mismatch", review=True).result
-    # The worker journals a stop separately from the original dispatch.
-    # A running remote job still has the original, immutable active claim.
     operator = bool(active.stop or end.get("interruption_source") == "operator")
     if operator and blocked_policy(issues):
         reason = next(issue for issue in issues if blocked_policy([issue]))
@@ -455,5 +453,5 @@ def finish(
             sync_dir(scratch.parent)
         return outcome
     except (OSError, ValueError, KeyError, CoreError) as exc:
-        # The coordinator must keep the active attempt for startup reconciliation.
+        # The scheduler must keep the active attempt for startup reconciliation.
         raise IntegrityError("Cannot verify and release the owned benchmark attempt") from exc

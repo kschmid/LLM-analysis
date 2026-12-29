@@ -19,7 +19,6 @@ def _protected(target: Path, where: Path, layout: Storage) -> bool:
         layout.scheduler_state,
         layout.datasets.store,
         layout.catalog,
-        ".llm-worker",
         ".trials",
     ):
         for boundary in (where / name, (where / name).resolve()):

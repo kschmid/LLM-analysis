@@ -196,8 +196,6 @@ class NativeRunner:
         if not pair:
             raise Invalid("No matching application manifest")
         locked, venv = pair
-        if not venv:
-            raise Invalid("No local application environment for this task")
         scratch = self.scratch(work.active)
         directory(scratch.parent)
         if directory(scratch):

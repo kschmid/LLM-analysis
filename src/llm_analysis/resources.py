@@ -22,8 +22,6 @@ from .config import (
 from .files import Invalid, digest, now
 from .planning import Job, new_id
 from .pressure import Pressure
-from .protocols import SHA
-from .provenance import Runtime
 
 Metric = Literal["cpu_vcpu", "memory_mib", "disk_mib"]
 METRICS: tuple[Metric, ...] = ("cpu_vcpu", "memory_mib", "disk_mib")
@@ -46,42 +44,10 @@ def maximum(amounts: list[Amount]) -> Amount:
     return Amount(**{key: max(getattr(a, key) for a in amounts) for key in METRICS})
 
 
-def expired(sample: "Sample", lifetime: float = 5) -> bool:
-    """Receiving a cached reading does not renew its measurement time."""
-    from .monitoring import elapsed
-
-    try:
-        age = elapsed(sample.sampled_at, now())
-    except (ValueError, OverflowError):
-        return True
-    return not -1 <= age < lifetime
-
-
-class AgentInfo(Schema):
-    instance: Name
-    worker: Worker
-    runtime: Runtime
-    resource_policy: SHA
-    fixture: bool
-    endpoints: dict[Name, SHA]
-    suites: dict[Name, SHA]
-    unavailable: dict[Name, Name] = Field(default_factory=dict)
-    owner: Name | None = None
-
-
-class Binding(Schema):
-    instance: Name
-    owner: Name
-    resource_policy: SHA
-
-
 class Sample(Schema):
     """Usage includes managed allocations. A worker can report its managed subset."""
 
     sampled_at: str = Field(default_factory=now)
-    agent: AgentInfo | None = None
-    connection_error: Name | None = None
-    coordinator_disk_mib: Count | None = None
     measured: Amount | None = None
     used: Amount
     managed: Amount = Field(default_factory=zero)
@@ -348,9 +314,7 @@ def demand(
 
 
 class Reservation(Schema):
-    remote: Binding | None = Field(default=None, exclude_if=lambda b: b is None)
     assigned_attempt: Name | None = Field(default=None, exclude_if=lambda v: v is None)
-    coordinator_disk_mib: Count | None = Field(default=None, exclude_if=lambda v: v is None)
     worker: Name
     plan: Name
     entry: Count
@@ -410,40 +374,6 @@ def reservation(
         streams=req.streams,
         context=req.context,
         exclusive=req.exclusive,
-    )
-
-
-def verified_claim(worker: Worker, job: Job, policy: Resources, claim: Reservation) -> bool:
-    """Recompute all static costs from the reported calibration inputs."""
-    history = {
-        _key(job, row.phase, row.component, row.metric): History(
-            count=row.count,
-            peak=row.peak or 0,
-            review_id=row.review_id,
-            interval_basis=bool(job.staging_mib),
-        )
-        for row in claim.sizing
-    }
-    expected = reservation(worker, claim.plan, job, policy, history)
-    derived = {
-        "available_before",
-        "pressure_before",
-        "assigned_attempt",
-        "worker_jobs_at_start",
-        "endpoint_streams_at_start",
-        "reserved_parallelism",
-        "remote",
-        "context",
-        "coordinator_disk_mib",
-    }
-    return (
-        claim.remote is not None
-        and claim.remote.resource_policy == digest(policy.model_dump())
-        and claim.model_dump(exclude=derived) == expected.model_dump(exclude=derived)
-        and claim.coordinator_disk_mib == 2 * policy.fallbacks["runner_fixed"].disk_mib
-        and claim.worker_jobs_at_start > 0
-        and claim.endpoint_streams_at_start >= claim.streams
-        and claim.available_before is not None
     )
 
 
@@ -538,16 +468,15 @@ def worker_blocker(
         return "pressure"
     if any(set(requested.locks).intersection(c.locks) for c in claims):
         return "exclusive_resource"
-    local = [c for c in claims if c.worker == worker.id]
-    free = remaining(worker, policy, reserved(local), sample, local)
-    requested.worker_jobs_at_start = len(local) + 1
+    free = remaining(worker, policy, reserved(claims), sample, claims)
+    requested.worker_jobs_at_start = len(claims) + 1
     requested.endpoint_streams_at_start = requested.streams + sum(
         c.streams for c in claims if c.plan == requested.plan
     )
     requested.available_before = free
     requested.pressure_before = sample.pressure_report
     additional = requested.incremental
-    if not any(c.instance == requested.instance for c in local):
+    if not any(c.instance == requested.instance for c in claims):
         additional = total([additional, requested.fixed])
     for key in METRICS:
         if getattr(additional, key) > getattr(free, key):

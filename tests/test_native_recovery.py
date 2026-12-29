@@ -347,55 +347,6 @@ def test_unreadable_or_locked_lease_and_failed_seal_hold_the_attempt(request):
     assert not local.stopped(work.active)
 
 
-@pytest.mark.parametrize("mode", ["runner", "worker", "operator"])
-def test_remote_runner_reads_only_committed_worker_stop(
-    workspace, single, tmp_path, monkeypatch, mode
-):
-    from test_remote import pair, reserve, running, wait_for
-
-    from llm_analysis.remote.protocol import Request
-
-    single.benchmarks[0].tasks = ["extract-date"]
-    agent, cluster, link = pair(workspace, tmp_path)
-    seen = []
-
-    async def invoke(self, work):
-        assert work.operator_stop is not None
-        seen.append(work.operator_stop())
-        try:
-            if mode == "runner":
-                raise asyncio.CancelledError
-            await asyncio.Future()
-        except asyncio.CancelledError:
-            seen.append(work.operator_stop())
-            raise
-
-    monkeypatch.setattr(Execution, "__call__", invoke)
-
-    async def run():
-        async with running(agent):
-            with cluster.engine.ownership():
-                dispatch = await reserve(agent, cluster, single)
-                await link(dispatch)
-                entry = agent.entries[dispatch.ticket.attempt]
-                await wait_for(lambda: seen)
-                if mode == "operator":
-                    await link(Request(action="interrupt", ticket=dispatch.ticket, stop="pause"))
-                elif mode == "worker":
-                    entry.process.cancel()
-                await asyncio.wait_for(entry.task, 10)
-                assert seen == [False, mode == "operator"]
-                assert entry.bundle and not entry.problem
-                receipt = read_json(entry.folder / "report.json")
-                result = receipt["result"]
-                assert result["category"] == (
-                    "operator_interruption" if mode == "operator" else "infrastructure_failure"
-                )
-                assert result["retryable"] == (mode != "operator")
-
-    asyncio.run(run())
-
-
 @pytest.mark.parametrize("finished", [1, 4])
 def test_service_interruption_with_verified_siblings_does_not_repeat_them(
     request, monkeypatch, finished
@@ -742,8 +693,7 @@ def test_recovery_requires_original_lease_while_process_can_still_write(request,
         assert len(list(engine.archive.rows())) == 1
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_sealed_result_does_not_require_disposed_scratch(request, remote):
+def test_sealed_result_does_not_require_disposed_scratch(request):
     from test_native_execution import stage
 
     from llm_analysis import leases
@@ -751,26 +701,11 @@ def test_sealed_result_does_not_require_disposed_scratch(request, remote):
     case = request.getfixturevalue("native")
     runner, work, _, _, _ = case
     scratch = stage(case)
-    if remote:
-        from dataclasses import replace
-
-        from llm_analysis.resources import Binding
-
-        work.active.claim.remote = Binding(
-            instance="worker", owner="scheduler", resource_policy="0" * 64
-        )
-        work = replace(work, native=leases.location(runner.root, "state", work.active))
-        work.native.mkdir(parents=True)
-        assert work.native == runner.root / ".llm-worker" / "attempts" / work.active.id / "native"
     with (scratch / "lease").open("xb") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         leases.register(file, scratch, work.native)
         assert not runner.stopped(work.active)
     assert runner.stopped(work.active)
-    if remote:
-        (scratch / "lease").unlink()
-        assert not runner.stopped(work.active)
-        return
     first = runner.recover(work.active, work.job, work.native)
     assert first.result.score == 0 and not scratch.exists()
     assert runner.stopped(work.active)
@@ -870,22 +805,6 @@ def test_worker_cancel_reads_operator_intent_without_mutating_owner_assignment(
     else:
         assert result.grade_validity == "under_review" and result.category == "unknown"
     assert not result.retryable and not result.complete
-
-
-def test_remote_reconciliation_still_shows_why_a_transfer_stalled(engine, single):
-    from llm_analysis.resources import Binding
-
-    with engine.ownership():
-        pid = engine.submit(single, EP)
-        work = engine.issue()
-        active = engine.running[0]
-        active.claim.remote = Binding(
-            instance="worker", owner="scheduler", resource_policy="0" * 64
-        )
-        engine.plans[pid].jobs[work.job.id].blocked = "uncertain_ownership"
-        engine.plans[pid].blocked = "uncertain_ownership"
-        work.activity.phase = "insufficient_evidence_space"
-        assert status(engine, work.job.id)["phase"] == "insufficient_evidence_space"
 
 
 @pytest.mark.parametrize(

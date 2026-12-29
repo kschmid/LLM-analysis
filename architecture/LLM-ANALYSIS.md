@@ -36,11 +36,11 @@ Behavioural consistency is a comparison of observed answers and actions. Operati
 
 ### Platform portability
 
-The shared core, planner, API client and offline analysis must run on CPU-only x86-64 and ARM64 systems. Keep them independent of CPU vendor, GPU hardware, inference engine, operating-system-specific services, hypervisor and container runtime. Isolate platform-specific functions in optional adapters. Support a single host and deployments where the coordinator, workers and inference endpoints run on different machines or architectures.
+The shared core, planner, API client and offline analysis must run on CPU-only x86-64 and ARM64 systems. Keep them independent of CPU vendor, GPU hardware, inference engine, operating-system-specific services, hypervisor and container runtime. Isolate platform-specific functions in optional adapters. Use one local benchmark host. The scheduler, benchmark clients, containers, evidence collection and archive all run there. Only inference endpoints may be remote. Configure several endpoints independently and share the local host budget across them.
 
-Configure endpoints, paths, credentials, resource budgets and worker capabilities outside the code. Ship only synthetic examples. Allow hardware details to be unknown for hosted APIs. Require a capability only on the component that uses it. See [worker selection](B-ESTABLISHED-BENCHMARKING.md#worker-compatibility).
+Configure endpoints, paths, credentials, resource budgets and worker capabilities outside the code. Ship only synthetic examples. Allow hardware details to be unknown for hosted APIs. Require a capability only on the component that uses it. See [host compatibility](B-ESTABLISHED-BENCHMARKING.md#worker-compatibility).
 
-Test planning, API measurement against a mock endpoint and offline comparison on both CPU architectures without GPU or sandbox dependencies. Replay the same saved evidence on both and verify identical eligibility decisions, comparison coverage and verdicts.
+Run project checks on the designated benchmark host. Use synthetic fixtures to check architecture eligibility, API behavior and offline replay. Portability does not require provisioning additional machines or emulators.
 
 ### Installation and configuration
 

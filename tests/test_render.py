@@ -201,7 +201,6 @@ def test_malformed_or_unsupported_inputs_fail_closed(tmp_path, contents):
         "x.json",
         "x.HTML",
         "x.htm",
-        ".llm-worker/plot.html",
         ".trials/view.html",
     ],
 )

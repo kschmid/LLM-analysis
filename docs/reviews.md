@@ -1,6 +1,7 @@
 # Implementation reviews
 
-Each phase uses an independent review against the architecture, followed by fixes and a retest. All checks described here use isolated inputs.
+The current release uses one local benchmark host. The entries below describe earlier commits. Historical experiments with distributed execution and their tests were removed from the current product.
+Earlier phases used independent reviewers. The 0.9.0 single-host change was checked directly against the revised design and regression suite.
 
 ## Shared core 0.1.2
 
@@ -65,21 +66,13 @@ Loopback checks switched a healthy provider to malformed responses. Metrics beca
 
 All 763 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 105 focused tests and a subsequent archive recheck that included both added index tests. Discovery verifies the status file checksum even for a negative match. Ruff, mypy, source distribution, installed wheel, loopback measurement, reuse, profile export and guide checks passed.
 
-## Remote workers 0.5.1
+## Retired experiment in 0.5.1
 
-Three independent review passes covered worker placement, durable assignment and cleanup, operator controls, progress and transfer. The [worker tests](../tests/test_remote.py) and [fault injections](../tests/test_remote_review.py) check delayed commands after a graceful pause, a lost reply during `--wait`, stale resource samples, a replacement worker, policy changes, a failed journal sync and recovery during immediate pause. They also cover a grade arriving after its worker configuration changed and an older success delivered after a later outage.
-
-A second review found that reordering mapping keys could invalidate a legitimate multi-phase reservation. An isolated run reproduced the rejection in both Harbor jobs. It also exposed competition between incoming evidence and local starts, including when staging and archive are separate filesystems. The closing review passed 197 focused tests plus independent probes. The worker now retires attempts only after confirming deletion, including on slow filesystems.
-
-A separate SSH test used two isolated Debian guests, one x86-64 and one emulated ARM64, with a macOS coordinator. Both workers handled text jobs. Only the x86-64 worker ran the architecture-specific verifier. Two plans on distinct synthetic endpoints had six attempts in flight at forced scheduler termination. Restarting from the installed wheel recovered all six. Their two archives contained 48 valid grades in 60 unique attempts with 12 simulated outages. No production service or benchmark queue was used.
-
-The final native SSH run used an installed wheel on the coordinator and isolated releases of Harbor and EvalScope on x86-64 Linux. The worker ran an invented GPQA item, a model-driven Harbor task against a loopback model and a Harbor reference solution. All three grades and 478 files verified centrally. No pending worker entries or trial containers remained. A separate upgrade check resumed a paused 0.5.0 plan and verified its old and new grades.
-
-All 843 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 151 focused tests. Ruff, mypy, source distribution, wheel, loopback measurement, reuse, profile export and guide checks passed.
+Distributed execution has been removed. See the 0.8.5 Git history for its historical test record.
 
 ## Shared storage and initialization 0.5.2
 
-An independent reviewer tested five staged revisions against the [storage requirements](../architecture/B-ESTABLISHED-BENCHMARKING.md#73-shared-datasets-and-image-retention). The [archive and initialization tests](../tests/test_retention.py), [Docker cases](../tests/test_image_retention.py) and [worker checks](../tests/test_remote_retention.py) include the defects reproduced during review. The final review passed all 39 selected checks on volume identity, upgrade and interrupted startup. It confirmed that a paused older plan remained paused after restoring a missing snapshot.
+An independent reviewer tested five staged revisions against the [storage requirements](../architecture/B-ESTABLISHED-BENCHMARKING.md#73-shared-datasets-and-image-retention). The [archive and initialization tests](../tests/test_retention.py), [Docker cases](../tests/test_image_retention.py) include the defects reproduced during review. The final review passed all 39 selected checks on volume identity, upgrade and interrupted startup. It confirmed that a paused older plan remained paused after restoring a missing snapshot.
 
 - A fresh worker now checks for an overlapping endpoint and suite before registration. A copied lock grants no authority over local Docker tags. Remote cleanup checks the original coordinator, registration, assignment and acknowledgment. Lost or replaced state, worker and archive volumes prevent destructive actions.
 - Registry digests and local IDs share their reference checks. Missing runtime images cannot hide active dependencies of exports. Provider-owned tags stay unchanged on restore. Earlier base archives recover replay links and corpus references from verified native evidence.
@@ -237,3 +230,9 @@ The independent review covered process ownership, pause and cancellation, unplan
 In an isolated Debian VM, each control waited for a live Harbor container. Immediate pause preserved the interrupted attempt and stayed paused across restart. Resume produced one valid score of 1. Cancellation produced one ungraded attempt. Killing the scheduler and restarting it left a single infrastructure failure with no automatic Harbor retry. The respective archives verified 264, 114 and 107 files. No trial containers remained.
 
 All 2,011 tests passed on macOS with Python 3.11 and 3.14 and on Debian x86-64 with Python 3.13. The ARM64 emulator passed 304 focused tests. On ARM a separate service example exposed a valid change of window after a solo retry. The deterministic demo now uses a fixed window and [a new regression](../tests/test_service.py) checks selective reuse at 16,384 and 65,536 tokens. All nine service tests then passed on all four targets. Extra process startup time was enabled only for the emulated test client. Ruff, mypy, source and wheel builds, installed CLI checks, documentation and schemas passed. A paused plan from 0.8.4 resumed with its original grades.
+
+## Single benchmark host 0.9.0
+
+Removed distributed job placement, SSH services, transfer protocols, cross-host recovery and remote storage maintenance. One local scheduler now checks one host budget for all endpoints. The examples use one synthetic machine. A host compatibility change still excludes incompatible tasks without discarding independent work.
+
+All 1,890 tests passed on the isolated Linux benchmark host with Python 3.14. Ruff format, lint and mypy passed. Checks covered pause and restart, task reordering under limited resources, rejected extra hosts and retired commands, and multiple endpoints sharing local resources. The packaged version verified a 39-file local 0.8.5 archive, then reused all 12 results. No live benchmark plan was used.

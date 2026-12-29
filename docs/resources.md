@@ -9,7 +9,7 @@ For each phase the scheduler adds the resources of simultaneously active compone
 1. Reserve published limits or conservative estimates until the component has enough valid observations of the same task and revision. The default is three. A valid zero counts. Changing inference endpoint alone keeps that history.
 2. With reliable observations, use `measurement_factor` times the highest peak, capped at the binding maximum. Round up to a whole MiB or 0.001 vCPU. A 2 vCPU peak under a 4 vCPU limit reserves 2.6 vCPUs at the default factor of 1.3. Required minima and dedicated capacity still apply. The actual container limit stays at 4.
 3. Check both reservations and measured free resources against headroom before dispatch. Credit only overlapping use that can be attributed to an active attempt on this worker. Cap the credit at its own reservation. A result from an earlier attempt cannot offset a retry. The worker checks free space and RAM before and after each attribution scan and uses the higher consumption. Missing attribution can reduce utilization.
-4. Defer new starts during excessive pressure or missing required telemetry. Enforce the same checks on a remote worker before it accepts a dispatch. An existing job keeps its time and tool budgets.
+4. Defer new starts during excessive pressure or missing required telemetry. An existing job keeps its time and tool budgets.
 
 On Linux, `pressure` uses the kernel's [pressure stall information](https://docs.kernel.org/accounting/psi.html) at `/proc/pressure`. The following ten-second average thresholds are configurable scheduler defaults. They apply at or above the specified value.
 

@@ -1,4 +1,4 @@
-"""Executable boundary shared by an in-process runner and a dedicated worker."""
+"""Local benchmark execution with independent inference endpoints."""
 
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -7,10 +7,10 @@ from . import leases
 from .base.settings import BASE
 from .execution import FixtureRunner, Outcome, Usage, Work, local_usage, simulated_usage
 from .files import Invalid, directory, regular
+from .host import verify_host
 from .installation import Workspace
 from .outcomes import recover_outcome
 from .planning import Job
-from .remote.checks import verify_host
 from .scheduler import Scheduler
 from .service import LocalService, SchedulerService
 from .state import Active
@@ -30,8 +30,7 @@ class Execution:
         self.root = root
         self.fixture = FixtureRunner(workspace.fixtures) if workspace.fixtures else None
         self.base: BaseRunner | None = None
-        local = bool(workspace.workers.keys() - workspace.remotes.keys())
-        if local and workspace.measurements:
+        if workspace.measurements:
             from .base import runner as base_runner
 
             self.base = base_runner.BaseRunner(workspace, root)
@@ -43,7 +42,7 @@ class Execution:
         )
         if not self.fixture and set(workspace.definitions) - set(workspace.prepared) - {BASE}:
             raise Invalid("Prepare the external applications before starting the scheduler")
-        if local and any(venv for _, venv in workspace.prepared.values()):
+        if workspace.prepared:
             self.native = self._reconciler()
             self.usage = self.native.runtime.sample
 
@@ -87,15 +86,9 @@ class Execution:
 
 
 def application(workspace: Workspace, root: Path) -> SchedulerService:
-    if workspace.remotes:
-        from .remote.coordinator import Cluster
-
-        return Cluster(workspace, root)
     if workspace.fixtures:
         return LocalService(workspace, root)
-    if len(workspace.workers) != 1:
-        raise Invalid("Local execution requires one native worker")
-    verify_host(next(iter(workspace.workers.values())))
+    verify_host(workspace.worker)
     local = Execution(workspace, root)
     scheduler = Scheduler(
         workspace,

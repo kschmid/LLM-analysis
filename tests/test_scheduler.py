@@ -12,8 +12,8 @@ def test_preview_is_read_only(engine, mixed, tmp_path):
     plan = engine.prepare(mixed, EP)
     assert plan.summary()["total"] == 12
     assert not plan.problems
-    assert plan.jobs[0]["eligible_workers"] == ["worker-b"]
-    assert plan.jobs[-1]["eligible_workers"] == ["worker-a", "worker-b"]
+    assert plan.jobs[0]["eligible_workers"] == ["local"]
+    assert plan.jobs[-1]["eligible_workers"] == ["local"]
     assert not list(tmp_path.iterdir())
     with pytest.raises(Conflict):
         engine.submit(mixed, EP)
@@ -28,7 +28,7 @@ def test_one_plan_per_endpoint(engine, mixed, single):
         assert engine.submit(single, "demo-basic") != pid
         a, b = engine.issue(), engine.issue()
         assert a.profile.id == EP and b.profile.id == "demo-basic"
-        assert a.worker.id == "worker-b" and b.worker.id == "worker-a"
+        assert a.worker.id == "local" and b.worker.id == "local"
         assert len(status(engine)["plans"]) == 2
 
 
@@ -42,7 +42,7 @@ def test_concurrent_repetitions_and_limit(engine, mixed):
         assert [w.job.entry for w in issued] == [0, 0, 0, 1, 1]
         assert [w.job.repetition for w in issued[:3]] == [1, 1, 2]
         assert status(engine, pid)["jobs"]["running"] == 5
-        assert status(engine, issued[0].job.id)["worker"] == "worker-b"
+        assert status(engine, issued[0].job.id)["worker"] == "local"
         engine.finish(issued[0].active, PASS)
         assert engine.issue().job.entry == 0
 
@@ -62,14 +62,17 @@ def test_ordered_measurements(engine):
 
 
 def test_reorder_blocked_but_reconsider_first(engine, mixed):
-    busy = {"worker-b"}
-    engine.usage = lambda w: Sample(used=zero(), pressure=w.id in busy)
+    mixed.entries[0].tasks = ["example-isolated-grading"]
+    mixed.entries[0].repetitions = 4
+    used = zero()
+    used.cpu_vcpu = 9.7
+    engine.usage = lambda w: Sample(used=used)
     with engine.ownership():
         pid = engine.submit(mixed, EP)
         work = engine.issue()
         assert work.job.entry == 1
         assert status(engine, pid)["jobs"]["blocked"] == 4
-        busy.clear()
+        used.cpu_vcpu = 0
         assert engine.issue().job.entry == 0
 
 
@@ -98,7 +101,7 @@ def test_exclusive_and_shared_locks(engine, mixed, single):
 
 
 def test_static_and_dynamic_resource_limits(engine, mixed):
-    engine.workspace.workers["worker-b"].capacity.cpu_vcpu = 5
+    engine.workspace.worker.capacity.cpu_vcpu = 5
     with engine.ownership():
         p = engine.prepare(mixed, EP)
         assert any("cpu_vcpu" in r for r in p.unsupported.values())
@@ -340,11 +343,11 @@ def test_pausing_discards_transient_placement_reason(engine, single):
 
 
 def test_mixed_plan_preserves_incompatible_coverage(engine, mixed):
-    engine.workspace.workers.pop("worker-b")
+    engine.workspace.worker.arch = "arm64"
     with engine.ownership():
         preview = engine.prepare(mixed, EP)
         assert len(preview.unsupported) == 4 and not preview.problems
-        assert all(reason == "worker-a/arch" for reason in preview.unsupported.values())
+        assert all(reason == "local/arch" for reason in preview.unsupported.values())
         pid = engine.submit(mixed, EP)
         first = engine.issue()
         assert first.job.benchmark == "example-text"
@@ -361,6 +364,6 @@ def test_mixed_plan_preserves_incompatible_coverage(engine, mixed):
         skipped = [r for r in rows if r["grade_validity"] == "ungraded"]
         assert len(skipped) == 4
         assert all(
-            not row["attempt_id"] and not row["score"] and row["reason"] == "worker-a/arch"
+            not row["attempt_id"] and not row["score"] and row["reason"] == "local/arch"
             for row in skipped
         )
