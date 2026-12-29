@@ -15,6 +15,7 @@ from .compare import compare
 from .evaluate import EXIT, evaluate
 from .model import Comparison
 from .records import Reader
+from .report import display, report, settings
 
 
 def arguments(commands: Any) -> None:
@@ -28,7 +29,14 @@ def arguments(commands: Any) -> None:
     decision = commands.add_parser("evaluate", help="apply a policy to a saved comparison offline")
     decision.add_argument("comparison", type=Path)
     decision.add_argument("--policy", type=Path, required=True)
-    for sub in (pair, decision):
+    summary = commands.add_parser(
+        "report", help="report official benchmark scores, counts and repetitions"
+    )
+    summary.add_argument("archive", type=Path)
+    summary.add_argument("--sources", type=Path, action="append", metavar="ARCHIVE_PARENT")
+    for sub in (pair, summary):
+        sub.add_argument("--settings", type=Path, help="benchmark reporting and optional prices")
+    for sub in (pair, decision, summary):
         sub.add_argument("--output", type=Path, help="new JSON file, never overwritten")
         sub.add_argument(
             "--json", action="store_true", help="include the full JSON record on stdout"
@@ -40,6 +48,23 @@ def save(path: Path, root: Path, record: dict[str, Any]) -> None:
     write_json(target, record, replace=False)
 
 
+def run_report(args: argparse.Namespace) -> dict[str, Any]:
+    reader = Reader(args.root, args.sources)
+    result = report(reader, args.archive, settings(args.settings))
+    data = result.model_dump()
+    if args.output:
+        save(args.output, args.root, data)
+        if not args.json:
+            return {
+                "schema_version": 1,
+                "report_id": result.report_id,
+                "measurement_id": result.measurement.id,
+                "output": str(args.output),
+                "benchmarks": display(result),
+            }
+    return data
+
+
 def run_compare(args: argparse.Namespace) -> dict[str, Any]:
     reader = Reader(args.root, args.sources)
     result = compare(
@@ -49,6 +74,7 @@ def run_compare(args: argparse.Namespace) -> dict[str, Any]:
         calibration=args.calibration,
         performance_reference=args.performance_reference,
         vary=args.vary,
+        benchmark_settings=settings(args.settings) if args.settings else None,
     )
     data = result.model_dump()
     if args.output:

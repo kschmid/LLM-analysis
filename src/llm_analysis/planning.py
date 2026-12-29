@@ -29,6 +29,7 @@ from .files import Invalid, digest, read_json
 from .installation import Workspace
 from .protocols import SHA, Artifacts, Suite, Task
 from .provenance import Runtime, runtime
+from .roster import Roster, snapshot
 
 # Exact aliases are data, independent of any runner and of the transport address.
 DEFAULT_ACTIVITY = TypeAdapter(dict[Name, LLMActivity]).validate_python(
@@ -150,6 +151,7 @@ class Resolved(Versioned):
     endpoint_id: Name
     system: dict[str, Any]
     protocols: dict[Name, Protocol]
+    rosters: dict[Name, Roster] = Field(default_factory=dict, exclude_if=lambda x: not x)
     jobs: list[Job] = Field(min_length=1)
     rerun: bool
     max_retries: int = Field(ge=0)
@@ -492,6 +494,11 @@ def resolve(
         endpoint_id=endpoint_id,
         system=system,
         protocols=protocols,
+        rosters={
+            name: inventory
+            for name in protocols
+            if plan.benchmarks and (inventory := snapshot(workspace, name)) is not None
+        },
         jobs=jobs,
         rerun=rerun,
         effort_override=effort,

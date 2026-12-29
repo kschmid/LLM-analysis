@@ -119,7 +119,7 @@ class ComparisonPoint(Schema):
 
 
 class Body(Versioned):
-    method: Literal["base-observations-v1"]
+    method: Literal["base-observations-v1", "benchmark-items-v1"]
     baseline_id: Name
     candidate_id: Name
     performance_reference_id: Name

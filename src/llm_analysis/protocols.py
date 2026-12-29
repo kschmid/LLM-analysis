@@ -87,9 +87,18 @@ class Report(Schema):
     interval_method: Literal["student_t_over_independent_repetitions"]
 
 
+class Prices(Schema):
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    source: Text
+    input_per_million: Quantity
+    output_per_million: Quantity
+    cached_input_per_million: Quantity | None = None
+
+
 class BenchmarkAnalysis(Versioned):
     aggregation: Aggregation
     report: Report
+    prices: dict[Text, Prices] = Field(default_factory=dict, exclude_if=lambda x: not x)
 
 
 class DatasetRef(Schema):

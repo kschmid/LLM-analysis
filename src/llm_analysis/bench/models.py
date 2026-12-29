@@ -147,6 +147,9 @@ class Harbor(Schema):
     local_protocol: Text | None = None
     agent_options: dict[str, Any] = Field(default_factory=dict)
     metric: Name = "reward"
+    reward_scale: Literal["binary", "fraction", "native"] | None = Field(
+        default=None, exclude_if=lambda s: s is None
+    )
     network_probe: str | None = Field(default=None, pattern=r"^[^@\s]+@sha256:[a-f0-9]{64}$")
     _safe = field_validator("agent_options")(check_options)
 

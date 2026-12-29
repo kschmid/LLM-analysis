@@ -7,7 +7,8 @@ from typing import Any, Final, Literal
 
 from ..config import Deployment
 from ..files import Invalid
-from . import base
+from ..protocols import BenchmarkAnalysis
+from . import base, pairs
 from .model import Body, Comparison, ComparisonPoint, Difference, Json, Record
 from .probes import Series
 from .records import Reader
@@ -117,6 +118,7 @@ def compare(
     calibration: list[Path] | None = None,
     performance_reference: Path | None = None,
     vary: list[str] | None = None,
+    benchmark_settings: BenchmarkAnalysis | None = None,
 ) -> Comparison:
     original = reader.measurement(baseline)
     updated = reader.measurement(candidate)
@@ -128,6 +130,37 @@ def compare(
         raise Invalid("A calibration must identify a separate measurement")
     if any(m.run.spec.system != original.run.spec.system for m in controls):
         raise Invalid("Calibration requires the baseline system declaration")
+    measurements = [original, updated, speed, *controls]
+    if len({m.run.spec.ordered for m in measurements}) != 1:
+        raise Invalid("Choose two base archives or two benchmark archives")
+    if not original.run.spec.ordered:
+        if performance_reference:
+            raise Invalid("A separate performance reference requires base measurements")
+        reports, matched, summary = pairs.compare(original, updated, controls, benchmark_settings)
+        records = {record.id: record for record in reports}
+        varied = dimensions(vary or [], reports)
+        diff = differences(records[original.id], records[updated.id], varied)
+        for measurement in controls:
+            diff.extend(differences(records[original.id], records[measurement.id], []))
+        points = matched.results()
+        reader.recheck()
+        return Comparison.seal(
+            Body(
+                method="benchmark-items-v1",
+                baseline_id=original.id,
+                candidate_id=updated.id,
+                performance_reference_id=original.id,
+                calibration_ids=[m.id for m in controls],
+                varied=varied,
+                differences=diff,
+                records=records,
+                points=points,
+                exclusions=matched.exclusions,
+                summary={"coverage": coverage(points), **summary},
+            )
+        )
+    if benchmark_settings is not None:
+        raise Invalid("Benchmark reporting settings require established benchmark archives")
     series = {
         m.id: Series.load(m)
         for m in {m.id: m for m in [original, updated, speed, *controls]}.values()

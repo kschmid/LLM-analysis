@@ -12,15 +12,20 @@ from .model import ComparisonPoint, Exclusion, FieldName, Json, Ratio, Value
 @dataclass(frozen=True)
 class Sample:
     value: float | None = None
-    baseline: float | None = None
-    candidate: float | None = None
+    baseline: float | Fraction | None = None
+    candidate: float | Fraction | None = None
     calibration: dict[str, float] = field(default_factory=dict)
     method: str | None = None
     missing: Literal["not_measured", "not_comparable"] | None = None
     reason: str | None = None
 
     @classmethod
-    def paired(cls, left: float | None, right: float | None, method: str | None = None) -> "Sample":
+    def paired(
+        cls,
+        left: float | Fraction | None,
+        right: float | Fraction | None,
+        method: str | None = None,
+    ) -> "Sample":
         if left is None or right is None:
             return cls.gap("measurement_unavailable")
         return cls(baseline=left, candidate=right, method=method)
@@ -178,7 +183,11 @@ class Groups:
                 "evidence": evidence,
                 "details": data or {},
                 "values": {
-                    k: {attr: v for attr, v in vars(s).items() if v is not None and v != {}}
+                    k: {
+                        attr: float(v) if isinstance(v, Fraction) else v
+                        for attr, v in vars(s).items()
+                        if v is not None and v != {}
+                    }
                     for k, s in values.items()
                 },
             }

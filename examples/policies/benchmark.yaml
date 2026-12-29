@@ -1,0 +1,8 @@
+# Illustrative qualification with a documented higher-is-better native scale.
+# Use with two complete selections of the same benchmark.
+schema_version: 1
+id: benchmark
+version: 1
+mode: evaluate
+rules:
+  benchmark_score: {direction: higher, unit: absolute, warn_above: 0.01, max_loss: 0.02}

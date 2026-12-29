@@ -14,6 +14,7 @@ from . import __version__
 from .analysis import commands as offline
 from .analysis.evaluate import EvaluationOutput
 from .analysis.model import Comparison
+from .analysis.report import BenchmarkReport
 from .application import application, executor_id
 from .base.corpus import generate, preserve
 from .base.replay import update_profile
@@ -40,6 +41,7 @@ CONTRACTS: dict[str, type[BaseModel]] = {
     **SCHEMAS,
     "comparison": Comparison,
     "evaluation": EvaluationOutput,
+    "benchmark-report": BenchmarkReport,
     "init-set": Collection,
     "storage-query": Query,
     "result": Result,
@@ -393,7 +395,9 @@ async def run(args: argparse.Namespace) -> int:
     action = args.action
     if action == "evaluate":
         return offline.run_evaluate(args)
-    if action == "compare":
+    if action == "report":
+        _json(offline.run_report(args))
+    elif action == "compare":
         _json(offline.run_compare(args))
     elif action == "schema":
         _json(CONTRACTS[args.kind].model_json_schema())

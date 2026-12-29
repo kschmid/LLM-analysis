@@ -13,6 +13,8 @@ The [small synthetic comparison](../examples/comparison.json) uses invented summ
 
 ## Use real archives
 
+For [established benchmarks](benchmark-reports.md), use two benchmark archives. The same commands compare questions, official results and repeated reference observations. Keep both sides in the same subsystem.
+
 Start with two [base runs](measurements.md). Collect separate reference repeats with `submit --apply --rerun` when you need to measure the baseline's own numerical variation. Use the same deployment, protocol and inputs. Keep the baseline frozen. Supply repeated `--calibration` options for additional repeats.
 
 ```sh

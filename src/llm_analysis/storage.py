@@ -31,7 +31,7 @@ from .files import (
     write_json,
 )
 from .planning import Job, Resolved, new_id
-from .protocols import SHA
+from .protocols import SHA, Result
 from .state import (
     FINISHED,
     Incident,
@@ -217,6 +217,19 @@ ITEM_FIELDS = [
 ]
 
 
+def accepted_item(grade: Result, index: dict, entry: dict) -> bool:
+    """One validity rule for the normalized CSV and offline benchmark analysis."""
+    return grade.complete or (
+        entry.get("grade_validity") == "valid"
+        and index.get("aggregation", {}).get("mode") == "missing"
+        and (
+            index["aggregation"].get("verified_items") is True
+            or grade.reason in ("missing_official_report", None)
+        )
+        and not index.get("validation")
+    )
+
+
 def item_rows(folder: Path, spec: Resolved, live: LivePlan) -> Iterator[dict[str, Any]]:
     """One normalized row per requested native item. Reuse points to the source run."""
     for job in spec.jobs:
@@ -244,15 +257,7 @@ def item_rows(folder: Path, spec: Resolved, live: LivePlan) -> Iterator[dict[str
                 raise IntegrityError("Incomplete native item results for a completed job")
             for key, sha in expected.items():
                 entry = entries.get(key, {})
-                valid = grade.complete or (
-                    entry.get("grade_validity") == "valid"
-                    and index.get("aggregation", {}).get("mode") == "missing"
-                    and (
-                        index["aggregation"].get("verified_items") is True
-                        or grade.reason in ("missing_official_report", None)
-                    )
-                    and not index.get("validation")
-                )
+                valid = accepted_item(grade, index, entry)
                 if entry.get("fingerprint", sha) != sha:
                     raise IntegrityError("Native result attributed to the wrong sample")
                 yield {

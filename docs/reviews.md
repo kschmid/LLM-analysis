@@ -101,3 +101,17 @@ Independent review exercised three snapshots, with extra synthetic archives and 
 The same portable 0.5.2 archives produced the same comparison checksum on macOS, x86-64 Debian and ARM64 Debian under emulation. The injected change after a peer exited was confined to slot 2, step 2. First choices stayed identical. Separate tests exercised a complete passing implementation policy without GPQA, a missing calibration, shorter grids, unavailable probabilities and two offline decisions after removing the synthetic source directories. The installed wheel passed its loopback measurement, export and reuse checks. A plan paused by 0.5.2 resumed with both grades verified.
 
 All 998 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 80 focused tests and the additional cache exclusion regression. Ruff, mypy, source distribution, wheel, schema and guide checks passed.
+
+## Benchmark reporting and comparison 0.6.1
+
+The independent review covered three snapshots of [scoring](../tests/test_benchmark_report.py), [comparisons](../tests/test_benchmark_comparison.py) and [boundary cases](../tests/test_benchmark_review.py). The final pass reran 86 focused tests and 36 independent probes. Another 900 combinations of contexts, grades, cancellations and repetitions agreed on eligibility.
+
+- The report retains verified items across incomplete retries. A complete native result has precedence. Conflicts and missing attempts remain visible. Cancellation before dispatch can no longer make required observations appear optional.
+- The comparator checks effective sampling and tool definitions, metric identity, task clocks and mandatory repetitions. It separates mixed conditions and unequal question weights. The combined mean uses underlying grades when a provider rounds each subset. Exact prices and durations avoid premature rounding.
+- Exported grades omit arbitrary framework metadata. The archive keeps the original evidence. Unknown external dependencies and scale conflicts remain explicit.
+
+An isolated Linux guest read 26 older synthetic runs with 46 benchmark sections. Thirty-two sections had native scores and fourteen had missing evidence or a restricted selection. The checks included five GPQA runs, tool use, image questions, SciCode-Verified, LOCA, Harbor verifier grades, clock limits and interruptions. LOCA tasks with different sandbox settings stayed separate. A 0.6.0 plan resumed after its first grade and verified both results.
+
+A fresh EvalScope run against a synthetic loopback model matched one invented GPQA question in four older reference runs. It produced six pairwise reference checks and four candidate checks. Separate portable archives of ten invented questions produced 60 reference pairs and 40 candidate comparisons. One candidate passed and another failed. The archive with partial coverage reproduced the documented 27 of 38 and the 71.25% mean over four repetitions. macOS, x86-64 Linux and emulated ARM64 Linux produced identical report, comparison and evaluation checksums after fixing the summation of elapsed time across Python versions.
+
+All 1,085 tests passed on Python 3.11 and 3.14 on macOS and Python 3.13 on x86-64 Debian. The ARM64 emulator passed 86 focused tests. Ruff, mypy, source distribution, installed wheel, loopback measurement, reuse, profile export, schemas and guide checks passed.
