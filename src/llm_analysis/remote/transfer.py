@@ -225,7 +225,10 @@ def _install(folder: Path, native: Path, report: Report) -> None:
 
 
 async def receive(
-    call: RPC, completion: Completion, native: Path, reserve: Space | Callable[[int], Space]
+    call: RPC,
+    completion: Completion,
+    native: Path,
+    reserve: Space | Callable[[int], Awaitable[Space]],
 ) -> Outcome:
     async def block(offset: int, total: int, *, index: bool = False) -> bytes:
         result = await call(
@@ -255,21 +258,21 @@ async def receive(
         raise IntegrityError("Invalid report binding")
     layout = Layout(report)
 
-    def budget() -> Space:
-        return reserve(layout.size) if callable(reserve) else reserve
+    async def budget() -> Space:
+        return await reserve(layout.size) if callable(reserve) else reserve
 
-    budget()
+    await budget()
     if await joined(evidence_files, native) == report.files:
-        budget().check(0, layout.size)
+        await joined((await budget()).check, 0, layout.size)
         return report.outcome()
     staging = native.parent / ("." + completion.ticket.attempt + ".transfer")
-    await joined(_stage, staging, layout, budget())
+    await joined(_stage, staging, layout, await budget())
     offset = 0
     while offset < layout.size:
         part = await block(offset, layout.size)
         await joined(_write, staging, layout, offset, part)
         offset += len(part)
-    budget().check(0, layout.size)
+    await joined((await budget()).check, 0, layout.size)
     await joined(_install, staging, native, report)
-    budget().check(0, layout.size)
+    await joined((await budget()).check, 0, layout.size)
     return report.outcome()

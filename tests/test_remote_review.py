@@ -23,6 +23,7 @@ from llm_analysis.remote.agent import Agent, journal
 from llm_analysis.remote.coordinator import Cluster
 from llm_analysis.remote.protocol import Dispatch, Request, ticket
 from llm_analysis.remote.transfer import Space
+from llm_analysis.service import Request as Command
 from llm_analysis.status import status
 
 
@@ -81,8 +82,9 @@ def test_shutdown_awaits_transfer_writer(workspace, tmp_path, monkeypatch, singl
             pending = asyncio.create_task(cluster.serve(ready=ready))
             try:
                 await wait_for(ready.is_set)
-                pid = cluster.engine.submit(single, EP)
-                cluster.wake.set()
+                pid = (await cluster.command(Command(action="submit", plan=single, endpoint=EP)))[
+                    "plan_id"
+                ]
                 await wait_for(entered.is_set)
                 attempt = cluster.engine.running[0]
                 pending.cancel()
@@ -208,8 +210,9 @@ def test_native_remote_controlled_grade(external_pair, monkeypatch):
 
     async def run():
         async with running(agent, cluster):
-            pid = cluster.engine.submit(plan, "test")
-            cluster.wake.set()
+            pid = (await cluster.command(Command(action="submit", plan=plan, endpoint="test")))[
+                "plan_id"
+            ]
             await wait_for(lambda: pid not in cluster.engine.plans)
             assert [r["score"] for r in cluster.engine.archive.rows()] == ["0.0"]
             assert cluster.engine.archive.verify(pid).status == "completed"
@@ -257,8 +260,17 @@ def test_stop_journal_at_worker_crash(external_pair, verdict):
         restored, service, _ = create()
         engine2 = service.engine
         async with running(restored, service):
-            await wait_for(lambda: not engine2.running)
+            # A committed receipt can precede publication. A real client must
+            # never observe terminal status until the archive is available.
+            async with asyncio.timeout(12):
+                while True:
+                    observed = await service.command(Command(action="status", target=pid))
+                    if observed["state"] in ("paused", "completed"):
+                        break
+                    await asyncio.sleep(0.025)
+            assert not engine2.running
             if verdict:
+                assert observed["state"] == "completed"
                 assert status(engine2, pid)["state"] == "completed"
                 assert [r["score"] for r in engine2.archive.rows()] == ["0.0"]
             else:

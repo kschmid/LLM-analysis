@@ -1,14 +1,13 @@
 """Record exact requests before transmission, then preserve outcomes and diagnostics."""
 
-import asyncio
 import hashlib
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from ..config import Point
-from ..files import atomic_bytes, canonical, digest, now, read_json, write_json
-from ..transport import Connection, Json, route
+from ..files import atomic_bytes, canonical, digest, joined, now, read_json, write_json
+from ..transport import Connection, Json, Reply, route
 from .capacity import Finding
 from .checks import Case, assess, residency
 from .consistency import CapacityChecks, Fingerprints
@@ -35,13 +34,7 @@ def _write_inputs(folder: Path, case: Case, bodies: list[Json]) -> tuple[str, li
 
 
 async def _prepare(folder: Path, case: Case, bodies: list[Json]) -> tuple[str, list[bytes]]:
-    # No unfinished writer may outlive cancellation and evidence collection.
-    task = asyncio.create_task(asyncio.to_thread(_write_inputs, folder, case, bodies))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await task
-        raise
+    return await joined(_write_inputs, folder, case, bodies)
 
 
 class Journal:
@@ -81,7 +74,10 @@ class Journal:
         )
         return finding
 
-    def missing(self, case: Case, reason: str) -> Finding:
+    async def missing(self, case: Case, reason: str) -> Finding:
+        return await joined(self._missing, case, reason)
+
+    def _missing(self, case: Case, reason: str) -> Finding:
         folder = self.path / f"case-{len(self.cases):06d}"
         write_json(folder / "case.json", case.model_dump(), replace=False)
         return self._save(case, Finding(verdict="unsupported", reason=reason), {}, digest([]), 0)
@@ -132,9 +128,9 @@ class Journal:
         return None
 
     async def execute(self, case: Case, bodies: list[Json]) -> Finding:
-        issue = self.validate(case, bodies)
+        issue = await joined(self.validate, case, bodies)
         if issue:
-            return self.missing(case, issue)
+            return await self.missing(case, issue)
         maximum = supported(self.points, case.parallelism)
         estimates: list[int] = []
         source = "input_plus_framing"
@@ -144,12 +140,12 @@ class Journal:
                 for body in bodies:
                     count = await self.client.count(body)
                     if count is None:
-                        return self.missing(case, "renderer_unavailable")
+                        return await self.missing(case, "renderer_unavailable")
                     if (
                         case.input_tokens is not None
                         and count != case.input_tokens + case.framing_tokens
                     ):
-                        return self.missing(case, "renderer_length_mismatch")
+                        return await self.missing(case, "renderer_length_mismatch")
                     estimates.append(count)
             elif case.input_tokens is not None:
                 estimates = [case.input_tokens + case.framing_tokens] * len(bodies)
@@ -160,17 +156,46 @@ class Journal:
                     source = "declared_upper_bound"
                     estimates = [bound] * len(bodies)
                 elif self.client.profile.operator_limits:
-                    return self.missing(case, "missing_formatted_input_bound")
+                    return await self.missing(case, "missing_formatted_input_bound")
                 else:
                     source = "unavailable"
             if any(n + case.reserved_output > maximum for n in estimates):
-                return self.missing(case, "formatted_request_exceeds_context")
+                return await self.missing(case, "formatted_request_exceeds_context")
         folder = self.path / f"case-{len(self.cases):06d}"
         key, packets = await _prepare(folder, case, bodies)
         trace = case.family in ("capacity", "retrieval")
         group, answers, wall = await self.client.batch(
             packets, [route(b) for b in bodies], trace=trace
         )
+        return await joined(
+            self._capture,
+            case,
+            bodies,
+            folder,
+            key,
+            packets,
+            group,
+            answers,
+            wall,
+            estimates,
+            source,
+            maximum,
+        )
+
+    def _capture(
+        self,
+        case: Case,
+        bodies: list[Json],
+        folder: Path,
+        key: str,
+        packets: list[bytes],
+        group: str,
+        answers: list[Reply],
+        wall: float,
+        estimates: list[int],
+        source: str,
+        maximum: int,
+    ) -> Finding:
         for answer in answers:
             self.servers.add(answer.fingerprint, answer.raw)
         if self.repeat:

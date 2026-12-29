@@ -1,6 +1,8 @@
 """In-process execution boundary. Scheduling never imports a benchmark framework."""
 
 import asyncio
+import threading
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,14 +64,25 @@ Usage = Callable[[Worker], Sample]
 def local_usage(root: Path, tracked: Callable[[], Amount] = zero) -> Usage:
     """One local worker. External reservations can report measured, overlapping usage."""
 
+    # The first non-blocking cpu_percent call on a thread has no baseline.
+    # Measure a real interval and share it across a burst of issue calls.
+    lock = threading.Lock()
+    measured_at: float | None = None
+    load = 0.0
+
     def sample(worker: Worker) -> Sample:
+        nonlocal measured_at, load
+        with lock:
+            if measured_at is None or time.monotonic() - measured_at >= 0.25:
+                load = psutil.cpu_percent(interval=0.1) / 100
+                measured_at = time.monotonic()
+            busy = load
         mem = psutil.virtual_memory()
         disk = psutil.disk_usage(str(root))
         actual = psutil.cpu_count() or 1
         # A configured ceiling may be smaller than the physical host. Count only
         # enough pressure to reflect physical free resources within that ceiling.
         cap = worker.capacity
-        busy = psutil.cpu_percent() / 100
         used = Amount(
             cpu_vcpu=max(0.0, cap.cpu_vcpu - actual * (1 - busy)),
             memory_mib=max(0, cap.memory_mib - (mem.available >> 20)),

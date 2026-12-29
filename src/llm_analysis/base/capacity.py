@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import Field
 
 from ..config import INVALID_CAPACITY, Point, Schema, Text
+from ..files import joined
 from .settings import Search, supported
 
 Verdict = Literal["confirmed", "capacity_failure", "transient", "inconclusive", "unsupported"]
@@ -62,10 +63,10 @@ async def discover(
     found: dict[tuple[int, int], Verdict] = {}
     stopped = False
 
-    def uncertainty(text: str) -> None:
+    async def uncertainty(text: str) -> None:
         if text not in data.uncertainties:
             data.uncertainties.append(text)
-        save(data)
+        await joined(save, data)
 
     async def check(p: int, c: int, reason: str) -> Verdict:
         nonlocal stopped
@@ -74,26 +75,26 @@ async def discover(
         if stopped:
             return "inconclusive"
         if c < minimum_context or c > supported(points, p) or p < 1:
-            uncertainty(f"outside_budget/{p}/{c}")
+            await uncertainty(f"outside_budget/{p}/{c}")
             return "unsupported"
         point = Point(parallelism=p, context=c)
         for retry in range(search.retries + 1):
             if len(data.decisions) >= search.max_probes:
                 stopped = True
-                uncertainty("probe_budget_exhausted")
+                await uncertainty("probe_budget_exhausted")
                 return "inconclusive"
             outcome = await probe(point, reason, retry)
             data.decisions.append(
                 Decision(point=point, selection=reason, retry=retry, finding=outcome)
             )
-            save(data)
+            await joined(save, data)
             if outcome.verdict != "transient":
                 break
         result = outcome.verdict
         if result == "confirmed":
             data.confirmed.append(point)
         if result not in ("confirmed", "capacity_failure"):
-            uncertainty(f"{result}/{p}/{c}/{outcome.reason}")
+            await uncertainty(f"{result}/{p}/{c}/{outcome.reason}")
         else:
             for (prev_p, prev_c), verdict in found.items():
                 if (
@@ -108,9 +109,9 @@ async def discover(
                     and prev_c >= c
                 ):
                     stopped = True
-                    uncertainty("non_monotonic")
+                    await uncertainty("non_monotonic")
         found[p, c] = result
-        save(data)
+        await joined(save, data)
         return result
 
     async def refine(axis: Literal["context", "parallelism"], bound: Point) -> None:
@@ -155,7 +156,7 @@ async def discover(
                 return
 
     failed = []
-    save(data)
+    await joined(save, data)
     for boundary in points:
         if await check(boundary.parallelism, boundary.context, "boundary") == "capacity_failure":
             failed.append(boundary)
@@ -164,5 +165,5 @@ async def discover(
             break
         await refine("context", boundary)
         await refine("parallelism", boundary)
-    save(data)
+    await joined(save, data)
     return data

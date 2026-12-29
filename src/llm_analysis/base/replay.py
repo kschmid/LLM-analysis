@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..config import INVALID_CAPACITY, CapacityEvidence, EndpointProfile, Point
-from ..files import Invalid, digest, load_config, read_config, read_json, write_json
+from ..files import Invalid, digest, joined, load_config, read_config, read_json, write_json
 from ..state import LivePlan, checked
 from ..storage import verify
 from .checks import Case
@@ -26,14 +26,25 @@ def source_attempt(folder: Path, attempt_id: str) -> Path:
 
 
 async def replay(log: Journal, path: Path, effort: str | None) -> tuple[list[Point], list[str]]:
-    original = read_json(path / "system.json")
+    original = await joined(read_json, path / "system.json")
+
+    def requests(number: int, count: int, checksum: str) -> list[dict]:
+        bodies = []
+        for j in range(count):
+            body = read_json(path / f"case-{number:06d}" / f"request-{j}.json")
+            body["model"] = log.client.profile.endpoint.model
+            bodies.append(body)
+        if input_identity(bodies) != checksum:
+            raise Invalid("Replay request identity mismatch")
+        return bodies
+
     current = log.client.profile.identity()
     old = original.get("interface", {})
     new = current.get("interface", {})
     confirmed: list[Point] = []
     failures: list[Point] = []
     uncertainties: list[str] = []
-    before = observations(path)
+    before = await joined(observations, path)
     has_capacity = any(row["case"]["family"] == "capacity" for row in before)
     prior_valid = log.client.profile.prior_verified()
     schedule = list(enumerate(before))
@@ -55,10 +66,10 @@ async def replay(log: Journal, path: Path, effort: str | None) -> tuple[list[Poi
             and not prior_valid
             and case.family in ("numerical", "retrieval", "performance")
         ):
-            log.missing(case, "no_verified_operating_point")
+            await log.missing(case, "no_verified_operating_point")
             continue
         if not count:
-            log.missing(case, "source_had_no_matching_input")
+            await log.missing(case, "source_had_no_matching_input")
             continue
         if (
             has_capacity
@@ -69,21 +80,15 @@ async def replay(log: Journal, path: Path, effort: str | None) -> tuple[list[Poi
                 or case.context > supported(confirmed, case.parallelism)
             )
         ):
-            log.missing(case, "outside_reconfirmed_points")
+            await log.missing(case, "outside_reconfirmed_points")
             continue
         if case.input_tokens is not None and any(
             old.get(k) != new.get(k)
             for k in ("tokenizer", "tokenizer_sha256", "framing_tokens", "input_mode")
         ):
-            log.missing(case, "different_input_encoding")
+            await log.missing(case, "different_input_encoding")
             continue
-        bodies = []
-        for j in range(count):
-            body = read_json(path / f"case-{i:06d}" / f"request-{j}.json")
-            body["model"] = log.client.profile.endpoint.model
-            bodies.append(body)
-        if input_identity(bodies) != record["input_sha256"]:
-            raise Invalid("Replay request identity mismatch")
+        bodies = await joined(requests, i, count, record["input_sha256"])
         if any(
             "streams" not in b
             and (
@@ -92,13 +97,13 @@ async def replay(log: Journal, path: Path, effort: str | None) -> tuple[list[Poi
             )
             for b in bodies
         ):
-            log.missing(case, "sampling_controls_changed")
+            await log.missing(case, "sampling_controls_changed")
             continue
         if any(b.get("reasoning_effort") != effort for b in bodies):
-            log.missing(case, "reasoning_effort_changed")
+            await log.missing(case, "reasoning_effort_changed")
             continue
         if any(log.client.profile.supports_effort != ("reasoning_effort" in b) for b in bodies):
-            log.missing(case, "effort_support_changed")
+            await log.missing(case, "effort_support_changed")
             continue
         if case.family not in ("load", "capacity") and has_capacity:
             log.points = confirmed

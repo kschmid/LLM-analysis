@@ -2,13 +2,14 @@
 
 import contextlib
 import csv
+import hashlib
 import io
 import os
 import re
 import shutil
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,6 +23,7 @@ from .files import (
     atomic_file,
     canonical,
     digest,
+    loads,
     local,
     lock,
     mkdir,
@@ -280,12 +282,32 @@ def item_rows(folder: Path, spec: Resolved, live: LivePlan) -> Iterator[dict[str
                 }
 
 
-def result_rows(folder: Path, run: str) -> Iterator[dict[str, str]]:
+def run_executor(folder: Path, manifest: Manifest) -> str:
+    path = folder / "status.json"
+    data = path.read_bytes()
+    if path.is_symlink() or hashlib.sha256(data).hexdigest() != manifest.files["status.json"]:
+        raise IntegrityError(f"Changed archive status in {manifest.run_id}")
+    return LivePlan.model_validate(loads(data)).executor
+
+
+def result_rows(folder: Path, run: str, expected: str | None = None) -> Iterator[dict[str, str]]:
     path = folder / "results.csv"
+
+    # Bind the actual byte stream consumed by DictReader to the manifest. A
+    # separate digest pass cannot detect a change confined to this read.
+    def lines() -> Generator[str, None, None]:
+        checksum = hashlib.sha256()
+        with path.open("rb") as stream:
+            for raw in stream:
+                checksum.update(raw)
+                yield raw.decode("utf-8")
+        if expected and (path.is_symlink() or checksum.hexdigest() != expected):
+            raise IntegrityError(f"Changed archive results in {run}")
+
     # Older archives can contain large inline measurements. Restore the process
     # CSV limit between records, even if a caller stops iterating early.
     file_size = path.stat().st_size
-    with path.open(newline="", encoding="utf-8") as stream:
+    with contextlib.closing(lines()) as stream:
         reader = csv.DictReader(stream, strict=True)
         if reader.fieldnames != RESULT_FIELDS:
             raise IntegrityError(f"Unexpected result columns in {run}")
@@ -368,7 +390,7 @@ def verify(folder: Path) -> Manifest:
                 raise IntegrityError("Archived native evidence differs from the committed receipt")
     if native:
         raise IntegrityError("Unreferenced native evidence")
-    for row in result_rows(folder, plan.id):
+    for row in result_rows(folder, plan.id, manifest.files["results.csv"]):
         if row["status"] == "reused" or not row["attempt_id"]:
             continue
         try:
@@ -417,7 +439,8 @@ def volumes(
     role: Literal["scheduler", "worker"] | None = None,
     *,
     publish: bool = False,
-) -> None:
+    expected: Authority | None = None,
+) -> Authority | None:
     """A missing or swapped mount must never look like an empty installation.
 
     Publish the state identity first and the root record last. A first startup
@@ -428,6 +451,8 @@ def volumes(
     state = local(base, layout.scheduler_state)
     state_id = local(state, ".llm-analysis-volume.json")
     reference = checked(marker, Authority) if marker.exists() else None
+    if expected and reference != expected:
+        raise IntegrityError("Restore the original registered storage volumes")
     prior = checked(state_id, Authority) if state_id.exists() else None
     identity = reference or prior
     if not identity and not publish:
@@ -436,7 +461,7 @@ def volumes(
             for name in (layout.archive, ".llm-worker")
         ):
             raise IntegrityError("Missing state for a previously registered storage volume")
-        return
+        return None
     if identity and role and identity.role != role:
         raise Conflict("Storage volume belongs to a different scheduler or worker role")
     if not identity:
@@ -472,6 +497,7 @@ def volumes(
                 write_json(record, identity.model_dump(), replace=False)
             elif checked(record, Authority) != identity:
                 raise Conflict("Conflicting storage volume identity")
+    return identity
 
 
 def storage_at(root: Path) -> Storage | None:
@@ -589,45 +615,55 @@ class Archive:
     def rows(self, executor: str | None = None) -> Iterator[dict[str, str]]:
         # The CSV is always projected from verified, immutable run directories.
         for folder in self.runs():
-            self.verify(folder.name)
-            if executor and checked(folder / "status.json", LivePlan).executor != executor:
+            manifest = self.verify(folder.name)
+            if executor and run_executor(folder, manifest) != executor:
                 continue
-            for row in result_rows(folder, folder.name):
+            for row in result_rows(folder, folder.name, manifest.files["results.csv"]):
                 if row["status"] != "reused":
                     yield row
 
     def reuse_index(self, executor: str = "external") -> dict[tuple[str, int], Reuse]:
         index: dict[tuple[str, int], Reuse] = {}
         for row in self.rows(executor):
-            if row["category"] in ("benchmark_defect", "configuration_error", "unknown"):
-                continue
-            if row["grade_validity"] not in ("valid", "not_applicable"):
-                continue
-            if row["benchmark"] == "base-analysis" and row["grade_validity"] == "not_applicable":
-                # Older releases could accept conflicting capacity or server evidence.
-                from .base.consistency import archived_problem
-
-                folder = self.folder(row["run_id"]) / "native" / row["job_id"] / row["attempt_id"]
-                if not read_json(folder / "index.json").get(
-                    "attempt_consistency_checked"
-                ) and archived_problem(folder):
-                    continue
-            key = row["identity"], int(row["repetition"])
-            old = index.get(key)
-            if old is None or old.finished_at < row["finished_at"]:
-                index[key] = Reuse(
-                    identity=row["identity"],
-                    run_id=row["run_id"],
-                    job_id=row["job_id"],
-                    attempt_id=row["attempt_id"],
-                    finished_at=row["finished_at"],
-                    score=float(row["score"]) if row["score"] else None,
-                    grade_validity="valid" if row["score"] else "not_applicable",
-                    category=row["category"] or None,
-                )
+            self.remember(index, row)
         return index
 
+    def remember(self, index: dict[tuple[str, int], Reuse], row: dict[str, str]) -> None:
+        if row["category"] in ("benchmark_defect", "configuration_error", "unknown"):
+            return
+        if row["grade_validity"] not in ("valid", "not_applicable"):
+            return
+        if row["benchmark"] == "base-analysis" and row["grade_validity"] == "not_applicable":
+            # Older releases could accept conflicting capacity or server evidence.
+            from .base.consistency import archived_problem
+
+            folder = self.folder(row["run_id"]) / "native" / row["job_id"] / row["attempt_id"]
+            if not read_json(folder / "index.json").get(
+                "attempt_consistency_checked"
+            ) and archived_problem(folder):
+                return
+        key = row["identity"], int(row["repetition"])
+        old = index.get(key)
+        if (
+            old is None
+            or old.finished_at < row["finished_at"]
+            or (old.finished_at == row["finished_at"] and old.run_id > row["run_id"])
+        ):
+            index[key] = Reuse(
+                identity=row["identity"],
+                run_id=row["run_id"],
+                job_id=row["job_id"],
+                attempt_id=row["attempt_id"],
+                finished_at=row["finished_at"],
+                score=float(row["score"]) if row["score"] else None,
+                grade_validity="valid" if row["score"] else "not_applicable",
+                category=row["category"] or None,
+            )
+
     def rebuild(self) -> int:
+        return self.write_catalog(self.rows())
+
+    def write_catalog(self, rows: Iterator[dict[str, str]]) -> int:
         """Serialize writers and leave the prior view intact on any read failure."""
         with (
             lock(self.catalog.with_suffix(".csv.lock"), wait=True),
@@ -638,7 +674,7 @@ class Archive:
             try:
                 writer = csv.DictWriter(stream, fieldnames=RESULT_FIELDS, lineterminator="\n")
                 writer.writeheader()
-                for row in self.rows():
+                for row in rows:
                     writer.writerow(row)
                     count += 1
             finally:

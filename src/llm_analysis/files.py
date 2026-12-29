@@ -221,6 +221,11 @@ T = TypeVar("T")
 async def joined(function: Callable[..., T], *args: Any, settling: bool = False) -> T:
     """A cancelled client must not leave a background copy racing cleanup."""
     task = asyncio.create_task(asyncio.to_thread(function, *args))
+    return await finish_task(task, settling=settling)
+
+
+async def finish_task(task: asyncio.Future[T], *, settling: bool = False) -> T:
+    """Hold ownership across repeated cancellation until the protected work stops."""
     interrupted = False
     while not task.done():
         try:

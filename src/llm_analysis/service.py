@@ -2,12 +2,14 @@
 
 import asyncio
 import contextlib
+import copy
 import os
 import signal
 import socket
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from .config import Name, Plan, Schema
 from .execution import FixtureRunner, Outcome, Run, Work, execute, simulated_usage
@@ -17,6 +19,7 @@ from .files import (
     Invalid,
     canonical,
     digest,
+    finish_task,
     joined,
     loads,
     mkdir,
@@ -27,6 +30,8 @@ from .protocols import Result
 from .scheduler import Scheduler
 from .state import Active
 from .status import archived_status, status
+
+T = TypeVar("T")
 
 MAX_COMMAND = 8 * 1024 * 1024
 
@@ -83,42 +88,104 @@ class SchedulerService:
         self.runner = runner
         self.root = engine.root
         self.wake = asyncio.Event()
+        # A single transaction may run at once. Its blocking filesystem work
+        # must not consume a timed inference request's event loop.
+        self.serial = asyncio.Lock()
+        self.writer: ThreadPoolExecutor | None = None
         self.stopping = False
         self.closing = False
         self.pending: dict[str, tuple[Active, asyncio.Task[Outcome]]] = {}
 
     def stop(self) -> None:
         self.stopping = True
-        self.engine.draining = True
+        if not self.serial.locked():
+            self.engine.draining = True
         self.wake.set()
 
-    def handle(self, req: Request) -> dict[str, Any]:
+    async def transaction(self, fn: Callable[..., T], *args: Any) -> T:
+        # Keep the sampler and scheduler on a stable thread. In particular,
+        # psutil tracks the preceding CPU sample per calling thread.
+        if self.writer is None or not self.serial.locked():
+            raise Conflict("Expected an active scheduler transaction")
+        return await finish_task(asyncio.get_running_loop().run_in_executor(self.writer, fn, *args))
+
+    async def command(self, req: Request) -> dict[str, Any]:
+        """Run the same serialized operation for embedded and socket clients."""
+        async with self.serial:
+            if self.closing:
+                raise Conflict("Scheduler shutting down")
+            if self.engine.poisoned:
+                raise Conflict("State write failed. Stop and reconcile before continuing.")
+            if (
+                req.action != "status"
+                or not req.target
+                or req.target in self.engine.plans
+                or req.target in self.engine.jobs
+            ):
+                try:
+                    return await self._handle(req)
+                except (CoreError, ValueError, TimeoutError, OSError):
+                    if self.engine.poisoned:
+                        self.wake.set()
+                    raise
+                except Exception:
+                    if req.action != "status":
+                        self.engine.poisoned = True
+                        self.wake.set()
+                    raise
+        # The independent read must not occupy the writer.
+        return await asyncio.to_thread(archived_status, self.engine.archive, req.target)
+
+    async def _handle(self, req: Request) -> dict[str, Any]:
+        """Run with serial held. Only the event loop handles signals and timers."""
+        if self.stopping:
+            self.engine.draining = True
         if req.action == "status":
-            return status(self.engine, req.target)
+            # Preserve the event-loop counters as of this poll. File and receipt
+            # lookups for active jobs can also touch archived evidence.
+            snapshot = copy.copy(self.engine)
+            snapshot.monitors = copy.deepcopy(self.engine.monitors)
+            snapshot.activity = copy.deepcopy(self.engine.activity)
+            return await self.transaction(status, snapshot, req.target)
         if req.action == "verified-restart":
             if not req.endpoint or not req.evidence:
                 raise Invalid("Endpoint and restart evidence required")
-            self.engine.verified_restart(req.endpoint, req.evidence)
+            await self.transaction(self.engine.verified_restart, req.endpoint, req.evidence)
             return {"endpoint": req.endpoint, "evidence": req.evidence}
         if req.action == "shutdown":
             self.stop()
+            self.engine.draining = True
             return {"state": "draining"}
         if req.action in ("submit", "preview"):
             if not req.plan or not req.endpoint:
                 raise Invalid("A plan and endpoint are required")
+            plan, endpoint = req.plan, req.endpoint
             if req.action == "preview":
-                return self.engine.prepare(
-                    req.plan, req.endpoint, rerun=req.rerun, effort=req.effort
-                ).summary()
-            pid = self.engine.submit(req.plan, req.endpoint, rerun=req.rerun, effort=req.effort)
+                return await self.transaction(
+                    lambda: self.engine.prepare(
+                        plan, endpoint, rerun=req.rerun, effort=req.effort
+                    ).summary()
+                )
+            pid = await self.transaction(
+                lambda: self.engine.submit(plan, endpoint, rerun=req.rerun, effort=req.effort)
+            )
             self.wake.set()
             return {"plan_id": pid}
         if not req.target:
             raise Invalid("Missing control target")
         if self.stopping and req.action == "resume":
             raise Conflict("Scheduler shutting down")
-        self.engine.control(req.action, req.target, immediate=req.immediate)
-        self.wake.set()
+        action, target = req.action, req.target
+        try:
+            await self.transaction(
+                lambda: self.engine.control(action, target, immediate=req.immediate)
+            )
+        finally:
+            # Even a client that disconnected during the write may have
+            # committed its request. Signal runners before releasing the gate.
+            if req.immediate and not self.engine.poisoned:
+                self._interrupt()
+            self.wake.set()
         return {"action": req.action, "target": req.target}
 
     async def client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -130,30 +197,12 @@ class SchedulerService:
                 raise Conflict("Scheduler shutting down")
             req = validate(Request, loads(raw))
             inspecting = req.action == "status"
-            if (
-                inspecting
-                and req.target
-                and req.target not in self.engine.plans
-                and req.target not in self.engine.jobs
-            ):
-                # Verifying a completed run can read gigabytes. Keep that I/O off
-                # the inference loop and never pass live scheduler state to the thread.
-                response = {
-                    "result": await asyncio.to_thread(
-                        archived_status, self.engine.archive, req.target
-                    )
-                }
-            else:
-                response = {"result": self.handle(req)}
+            response = {"result": await self.command(req)}
         except (CoreError, ValueError, TimeoutError, OSError) as exc:
             message = str(exc) if isinstance(exc, CoreError) else type(exc).__name__
             response = {"error": message, "conflict": isinstance(exc, Conflict)}
-            if self.engine.poisoned:
-                self.wake.set()
         except Exception:
             if not inspecting:
-                self.engine.poisoned = True
-                self.wake.set()
                 raise
             response = {"error": "Could not read the status snapshot"}
         try:
@@ -171,7 +220,15 @@ class SchedulerService:
             work, self.runner, native=work.job.benchmark in self.engine.workspace.prepared
         )
 
-    def _harvest(self) -> None:
+    def _interrupt(self) -> None:
+        for active in self.engine.running:
+            if active.stop and active.id in self.pending and not active.claim.remote:
+                task = self.pending[active.id][1]
+                if not task.done() and not task.cancelling():
+                    task.cancel()
+
+    async def _harvest(self) -> None:
+        self._interrupt()
         for attempt, (active, task) in list(self.pending.items()):
             if not task.done():
                 continue
@@ -181,13 +238,8 @@ class SchedulerService:
                 )
             else:
                 outcome = task.result()
-            self.engine.finish(active, outcome)
+            await self.transaction(self.engine.finish, active, outcome)
             del self.pending[attempt]
-        for active in self.engine.running:
-            if active.stop and active.id in self.pending and not active.claim.remote:
-                task = self.pending[active.id][1]
-                if not task.cancelling():
-                    task.cancel()
 
     async def _initialize(self) -> None:
         if self.startup:
@@ -195,22 +247,30 @@ class SchedulerService:
 
     async def _loop(self) -> None:
         while True:
-            if self.engine.poisoned:
-                raise CoreError("State write failed. Stop and reconcile before continuing.")
             self.wake.clear()
-            self._harvest()
-            self.engine.reconcile()
-            if self.stopping and not self.pending:
-                return
-            if self.engine.draining:
-                self.engine.samples()
-            while not self.engine.draining:
-                work = self.engine.issue()
-                if work is None:
-                    break
-                task = asyncio.create_task(self._execute(work))
-                task.add_done_callback(lambda _: self.wake.set())
-                self.pending[work.active.id] = work.active, task
+            async with self.serial:
+                if self.engine.poisoned:
+                    raise CoreError("State write failed. Stop and reconcile before continuing.")
+                await self._harvest()
+                if any(p.blocked == "uncertain_ownership" for p in self.engine.plans.values()):
+                    await self.transaction(self.engine.reconcile)
+                if self.stopping:
+                    self.engine.draining = True
+                    if not self.pending:
+                        self.closing = True
+                        return
+                if self.engine.draining:
+                    await self.transaction(self.engine.samples)
+            while not self.stopping:
+                async with self.serial:
+                    if self.stopping or self.engine.draining:
+                        break
+                    work = await self.transaction(self.engine.issue)
+                    if work is None:
+                        break
+                    task = asyncio.create_task(self._execute(work))
+                    task.add_done_callback(lambda _: self.wake.set())
+                    self.pending[work.active.id] = work.active, task
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(1.0):
                     await self.wake.wait()
@@ -222,12 +282,24 @@ class SchedulerService:
         await asyncio.gather(*(t for _, t in self.pending.values()), return_exceptions=True)
 
     async def serve(self, *, ready: asyncio.Event | None = None, signals: bool = False) -> None:
-        with self.engine.ownership():
+        with (
+            self.engine.ownership(),
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="llm-writer") as writer,
+        ):
+            self.writer = writer
             try:
                 await self._initialize()
                 await self._serve(ready, signals)
             finally:
-                await self._finalize()
+                self.closing = True
+                await finish_task(asyncio.create_task(self._close()))
+
+    async def _close(self) -> None:
+        # A client may still be committing when the main loop is cancelled.
+        # Retain the process lock through the last write and runner cleanup.
+        async with self.serial:
+            self.writer = None
+        await self._finalize()
 
     async def _serve(self, ready: asyncio.Event | None, signals: bool) -> None:
         sock = address(self.root)

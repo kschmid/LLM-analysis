@@ -8,7 +8,7 @@ from pathlib import Path
 from ..application import Execution, executor_id
 from ..config import Name, Versioned, Worker
 from ..execution import Outcome, Work
-from ..files import CoreError, IntegrityError, Invalid, digest, validate, write_json
+from ..files import CoreError, IntegrityError, Invalid, digest, joined, validate, write_json
 from ..installation import Workspace
 from ..monitoring import Activity
 from ..planning import new_id
@@ -28,6 +28,10 @@ class Coordinator(Versioned):
     id: Name
 
 
+def transferred_bytes(native: Path, outcome: Outcome) -> int:
+    return sum((native / name).stat().st_size for name in outcome.files or {})
+
+
 def confirmed(engine: Scheduler, key: Ticket, checksum: str) -> bool:
     """Only acknowledge a committed, present, intact copy including all native evidence."""
 
@@ -41,6 +45,7 @@ def confirmed(engine: Scheduler, key: Ticket, checksum: str) -> bool:
     try:
         # Capture the atomically published snapshot. It may move to the archive
         # while we read, in which case a later poll will check the archive.
+        engine._volumes()
         plan = engine.store.read().plans.get(key.plan)
         if plan:
             ref = next(r for r in plan.jobs[key.job].attempts if r.id == key.attempt)
@@ -50,6 +55,7 @@ def confirmed(engine: Scheduler, key: Ticket, checksum: str) -> bool:
         proof = seal(
             key, Outcome(receipt.result, receipt.observations, receipt.files, receipt.interval)
         )
+        engine._volumes()
         return ticket(receipt.active) == key and proof == checksum
     except (OSError, ValueError, CoreError, KeyError, StopIteration):
         return False
@@ -68,6 +74,7 @@ class Cluster(SchedulerService):
         }
         self.latest: dict[str, tuple[float, Sample]] = {}
         self.pollers: list[asyncio.Task] = []
+        self.notifying: dict[str, asyncio.Task[None]] = {}
         self.connected: dict[str, str] = {}
         self.transfer = asyncio.Lock()
         self.transferred: dict[str, int] = {}
@@ -107,8 +114,34 @@ class Cluster(SchedulerService):
             extra,
         )
 
-    def _harvest(self) -> None:
-        super()._harvest()
+    def _interrupt(self) -> None:
+        super()._interrupt()
+        for active in self.engine.running:
+            if (
+                active.stop
+                and active.claim.remote
+                and active.id in self.pending
+                and active.id not in self.notifying
+            ):
+                # Best effort now. follow() repeats the durable instruction
+                # until it has proof the worker stopped or completed the job.
+                task = asyncio.create_task(
+                    self._notify(
+                        active.claim.worker,
+                        Request(action="interrupt", ticket=ticket(active), stop=active.stop),
+                    )
+                )
+                self.notifying[active.id] = task
+
+    async def _notify(self, worker: str, req: Request) -> None:
+        with contextlib.suppress(CoreError, OSError, TimeoutError, ValueError):
+            await self.links[worker](req)
+
+    async def _harvest(self) -> None:
+        await super()._harvest()
+        for attempt in self.notifying.keys() - self.pending.keys():
+            if self.notifying[attempt].done():
+                self.notifying.pop(attempt).result()
         for attempt in self.transferred.keys() - self.pending.keys():
             del self.transferred[attempt]
 
@@ -157,11 +190,12 @@ class Cluster(SchedulerService):
                 raise LinkError("worker_identity")
             if agent.owner and agent.owner != self.engine.coordinator_id:
                 raise LinkError("other_coordinator")
-            expected = {
-                a.claim.remote.instance
-                for a in self.engine.running
-                if a.claim.worker == key and a.claim.remote
-            }
+            async with self.serial:
+                expected = {
+                    a.claim.remote.instance
+                    for a in self.engine.running
+                    if a.claim.worker == key and a.claim.remote
+                }
             if key in self.connected:
                 expected.add(self.connected[key])
             if expected - {agent.instance}:
@@ -204,7 +238,8 @@ class Cluster(SchedulerService):
                 ):
                     raise LinkError("worker_identity")
                 sample = bound
-            active = {a.id: ticket(a) for a in self.engine.running if a.claim.remote}
+            async with self.serial:
+                active = {a.id: ticket(a) for a in self.engine.running if a.claim.remote}
             for state in pending:
                 entry = state.ticket
                 if (
@@ -268,13 +303,23 @@ class Cluster(SchedulerService):
         finally:
             await asyncio.gather(*(link.close() for link in self.links.values()))
 
-    def ownership(self, active: Active, *, known: bool) -> None:
-        plan = self.engine.plans[active.claim.plan]
-        progress = plan.jobs[active.claim.job]
-        if (progress.blocked == "uncertain_ownership") == known:
-            progress.blocked = None if known else "uncertain_ownership"
-            self.engine._validate_recovery(plan)
-            self.engine._save()
+    async def ownership(self, active: Active, *, known: bool) -> None:
+        async with self.serial:
+            plan = self.engine.plans[active.claim.plan]
+            progress = plan.jobs[active.claim.job]
+            if self.closing or (progress.blocked == "uncertain_ownership") != known:
+                return
+
+            def change() -> None:
+                progress.blocked = None if known else "uncertain_ownership"
+                self.engine._validate_recovery(plan)
+                self.engine._save()
+
+            if self.writer:
+                await self.transaction(change)
+            else:
+                # A Python caller can also drive follow under manual ownership.
+                await joined(change)
             self.wake.set()
 
     def draining(self, key: Ticket) -> bool:
@@ -287,33 +332,37 @@ class Cluster(SchedulerService):
             or live.jobs[key.job].cancel
         )
 
-    def may_launch(self, request: Request) -> bool:
-        key = request.ticket
-        if not key or self.draining(key):
-            return False
-        active = self.engine.plans[key.plan].jobs[key.job].active
-        return bool(active and not active.stop and ticket(active) == key)
+    async def may_launch(self, request: Request) -> bool:
+        async with self.serial:
+            key = request.ticket
+            if not key or self.draining(key) or self.engine.poisoned or self.closing:
+                return False
+            active = self.engine.plans[key.plan].jobs[key.job].active
+            return bool(active and not active.stop and ticket(active) == key)
 
     async def _execute(self, work: Work) -> Outcome:
         if not work.active.claim.remote:
             return await super()._execute(work)
-        launch = Dispatch.from_work(work, self.engine.specs[work.active.claim.plan].ordered)
+        async with self.serial:
+            launch = Dispatch.from_work(work, self.engine.specs[work.active.claim.plan].ordered)
         return await self.follow(work.active, work.activity, launch)
 
     async def follow(self, active: Active, activity: Activity, launch: Dispatch | None) -> Outcome:
         key = ticket(active)
         link = self.links[active.claim.worker]
         native = self.engine.store.native(active)
-        self.ownership(active, known=launch is not None)
+        await self.ownership(active, known=launch is not None)
         rejected = False
         while True:
-            current = self.engine.plans[key.plan].jobs[key.job].active
-            if not current or ticket(current) != key:
-                raise IntegrityError("Remote reservation changed during execution")
-            stop = current.stop
+            async with self.serial:
+                current = self.engine.plans[key.plan].jobs[key.job].active
+                if not current or ticket(current) != key:
+                    raise IntegrityError("Remote reservation changed during execution")
+                stop = current.stop
+                draining = self.draining(key)
             if stop:
                 req = Request(action="interrupt", ticket=key, stop=stop)
-            elif launch and not self.draining(key):
+            elif launch and not draining:
                 req = Request(action="dispatch", launch=launch, ticket=key)
             else:
                 req = Request(action="observe", ticket=key)
@@ -322,7 +371,9 @@ class Cluster(SchedulerService):
                 if response.ticket != key:
                     raise IntegrityError("Worker reported a different attempt")
                 if response.state == "absent":
-                    if stop or self.draining(key):
+                    async with self.serial:
+                        draining = self.draining(key)
+                    if stop or draining:
                         return Outcome(
                             Result(
                                 grade_validity="ungraded",
@@ -349,7 +400,7 @@ class Cluster(SchedulerService):
                 if response.state == "waiting" and launch is not None:
                     activity.mark("waiting_for_worker")
                 elif response.state == "running":
-                    self.ownership(active, known=True)
+                    await self.ownership(active, known=True)
                     launch = None
                     if not response.activity:
                         raise LinkError("invalid_worker_reply")
@@ -365,19 +416,21 @@ class Cluster(SchedulerService):
                     activity.mark("evidence_transfer")
                     async with self.transfer:
 
-                        def capacity(size: int, claim=active.claim) -> Space:
-                            estimate = (claim.coordinator_disk_mib or 0) << 19
-                            self.incoming_extra = max(0, size - estimate)
-                            return self.space(transfer=True)
+                        async def capacity(size: int, claim=active.claim) -> Space:
+                            async with self.serial:
+                                estimate = (claim.coordinator_disk_mib or 0) << 19
+                                self.incoming_extra = max(0, size - estimate)
+                                return self.space(transfer=True)
 
                         try:
                             outcome = await receive(link, response.completion, native, capacity)
-                            self.transferred[key.attempt] = sum(
-                                (native / name).stat().st_size for name in outcome.files or {}
-                            )
+                            size = await joined(transferred_bytes, native, outcome)
+                            async with self.serial:
+                                self.transferred[key.attempt] = size
                             return outcome
                         finally:
-                            self.incoming_extra = 0
+                            async with self.serial:
+                                self.incoming_extra = 0
                 else:
                     raise LinkError("worker_review_required")
             except (CoreError, OSError, ValueError, KeyError, TypeError) as exc:
@@ -392,13 +445,14 @@ class Cluster(SchedulerService):
                     activity.phase = "insufficient_evidence_space"
                 else:
                     activity.phase = "reconciling"
-                self.ownership(active, known=False)
+                await self.ownership(active, known=False)
             await asyncio.sleep(0.5)
 
     async def _finalize(self) -> None:
-        for task in self.pollers:
+        tasks = [*self.pollers, *self.notifying.values()]
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self.pollers, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         try:
             await super()._finalize()
             if not self.engine.poisoned and self.pollers:

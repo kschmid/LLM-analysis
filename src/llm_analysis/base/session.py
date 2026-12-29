@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 
 from ..config import Generation, Point
-from ..files import digest, write_json
+from ..files import digest, joined, write_json
 from ..transport import Json, parameters
 from .capacity import Discovery, Finding, discover
 from .checks import Case
@@ -42,8 +42,8 @@ class Session:
     def body(self, fields: Json, output: int, *, timed: bool = False) -> Json:
         return {**fields, **parameters(self.endpoint, self.generation, output, stream=timed)}
 
-    def unavailable(self, category: Category, reason: str) -> None:
-        self.log.missing(
+    async def unavailable(self, category: Category, reason: str) -> None:
+        await self.log.missing(
             Case(family=category, scenario=category, reserved_output=self.output), reason
         )
 
@@ -74,7 +74,7 @@ class Session:
                         [self.body(fields, self.output)],
                     )
             elif not self.points:
-                self.unavailable(category, "no_verified_operating_point")
+                await self.unavailable(category, "no_verified_operating_point")
             elif category == "retrieval":
                 retrieval_started = True
                 await self.retrieval_sweep()
@@ -133,18 +133,20 @@ class Session:
             bodies: list[Json] = []
             if combined:
                 try:
-                    bodies, case.records = self._retrieval(p, length)
+                    bodies, case.records = await joined(self._retrieval, p, length)
                 except InsufficientSpace as exc:
-                    self.log.missing(case.model_copy(update={"family": "retrieval"}), str(exc))
+                    await self.log.missing(
+                        case.model_copy(update={"family": "retrieval"}), str(exc)
+                    )
                     case.scenario = "fill"
             if not bodies:
                 try:
                     for i in range(p):
                         doc = self.corpus.documents[i % len(self.corpus.documents)]
-                        ids = fill(self.codec, doc, length, f"{i:08x}\n")
-                        bodies.append(self.body(self.codec.wire(ids), self.output))
+                        ids = await joined(fill, self.codec, doc, length, f"{i:08x}\n")
+                        bodies.append(self.body(await joined(self.codec.wire, ids), self.output))
                 except InsufficientSpace as exc:
-                    return self.log.missing(case, str(exc))
+                    return await self.log.missing(case, str(exc))
             finding = await self.log.execute(case, bodies)
             if case.records and finding.verdict == "confirmed":
                 self.retrieved.add((p, length))
@@ -163,7 +165,7 @@ class Session:
         issue = self.log.capacity.problem
         if issue and issue not in self.search.uncertainties:
             self.search.uncertainties.append(issue)
-            save(self.search)
+            await joined(save, self.search)
         self.points = self.search.maxima
         self.log.points = self.points
 
@@ -172,7 +174,7 @@ class Session:
         selected = self.settings.retrieval.selected(self.points)
         if requested:
             for streams in sorted(set(requested) - {pt.parallelism for pt in selected}):
-                self.log.missing(
+                await self.log.missing(
                     Case(
                         family="retrieval",
                         scenario="retrieval",
@@ -183,7 +185,7 @@ class Session:
                 )
         for p, limit in shared_limits(selected, self.frame, self.output):
             if limit < 1:
-                self.log.missing(
+                await self.log.missing(
                     Case(
                         family="retrieval",
                         scenario="retrieval",
@@ -208,10 +210,10 @@ class Session:
                     reserved_output=self.output,
                 )
                 try:
-                    bodies, case.records = self._retrieval(p, length)
+                    bodies, case.records = await joined(self._retrieval, p, length)
                     await self.log.execute(case, bodies)
                 except InsufficientSpace as exc:
-                    self.log.missing(case, str(exc))
+                    await self.log.missing(case, str(exc))
 
     async def _trace(self, streams: list[Json]) -> None:
         cfg = self.settings.numerical
@@ -242,15 +244,15 @@ class Session:
     async def numerical(self) -> None:
         cfg = self.settings.numerical
         if not self.options.probabilities or not self.codec.available:
-            self.unavailable("numerical", "probabilities_or_exact_tokenizer_unavailable")
+            await self.unavailable("numerical", "probabilities_or_exact_tokenizer_unavailable")
             return
         limit = supported(self.points, 1) - self.frame - self.output
         if limit < 1:
-            self.unavailable("numerical", "insufficient_space")
+            await self.unavailable("numerical", "insufficient_space")
             return
         selected = positions(limit, self.settings.minimum_length, tuple(cfg.offsets))
         if not selected:
-            self.unavailable("numerical", "no_valid_positions")
+            await self.unavailable("numerical", "no_valid_positions")
         for logical, doc in enumerate(self.corpus.documents):
             for n in selected:
                 case = Case(
@@ -264,7 +266,7 @@ class Session:
                     probability_depth=cfg.top_k,
                 )
                 try:
-                    fields = self.codec.wire(prefix(self.codec, doc, n))
+                    fields = await joined(self.codec.wire, await joined(prefix, self.codec, doc, n))
                     if "messages" in fields:
                         fields.update(logprobs=True, top_logprobs=cfg.top_k)
                     else:
@@ -273,13 +275,20 @@ class Session:
                     if self.options.decode_trace:
                         await self._trace(
                             [
-                                stream(
-                                    self.codec, self.corpus, self.settings, logical, 0, n, cfg.steps
+                                await joined(
+                                    stream,
+                                    self.codec,
+                                    self.corpus,
+                                    self.settings,
+                                    logical,
+                                    0,
+                                    n,
+                                    cfg.steps,
                                 )
                             ]
                         )
                 except InsufficientSpace as exc:
-                    self.log.missing(case, str(exc))
+                    await self.log.missing(case, str(exc))
         if not cfg.concurrent:
             return
         for slots in cfg.layouts:
@@ -293,30 +302,30 @@ class Session:
                 reserved_output=cfg.steps,
             )
             if not self.options.decode_trace:
-                self.log.missing(case, "unverified_decode_path")
+                await self.log.missing(case, "unverified_decode_path")
                 continue
             if usable <= 0 or max(slots) >= max(pt.parallelism for pt in self.points):
-                self.log.missing(case, "layout_outside_verified_points")
+                await self.log.missing(case, "layout_outside_verified_points")
                 continue
             lengths = cfg.concurrent_lengths or sorted(
                 {min(usable, self.settings.minimum_length), usable}
             )
             for n in lengths:
                 if n > usable:
-                    self.log.missing(
+                    await self.log.missing(
                         case.model_copy(update={"input_tokens": n}), "prefix_outside_verified_point"
                     )
                     continue
                 try:
-                    group = layout(self.codec, self.corpus, self.settings, slots, n)
+                    group = await joined(layout, self.codec, self.corpus, self.settings, slots, n)
                     for i in slots:
-                        control = stream(
-                            self.codec, self.corpus, self.settings, i, i, n - i, cfg.steps
+                        control = await joined(
+                            stream, self.codec, self.corpus, self.settings, i, i, n - i, cfg.steps
                         )
                         await self._trace([control])
                     await self._trace(group)
                 except InsufficientSpace as exc:
-                    self.log.missing(case, str(exc))
+                    await self.log.missing(case, str(exc))
 
     async def performance(self) -> None:
         cfg = self.settings.performance
@@ -336,7 +345,7 @@ class Session:
             available = supported(self.points, p) - self.frame - cfg.outputs
             if (irregular and not self.options.slot_control) or available < 1:
                 reason = "slot_control_unavailable" if irregular else "no_input_budget"
-                self.log.missing(
+                await self.log.missing(
                     Case(
                         family="performance",
                         scenario="sweep",
@@ -353,7 +362,7 @@ class Session:
             for repetition in range(cfg.repetitions):
                 for n in lengths:
                     if n > available:
-                        self.log.missing(
+                        await self.log.missing(
                             Case(
                                 family="performance",
                                 scenario="sweep",
@@ -388,7 +397,8 @@ class Session:
             framing_tokens=self.frame,
         )
         salt = f"speed/{slots}/{name}/{n}/{repetition}"
-        try:
+
+        def prepare() -> list[Json]:
             if name == "lookup" and n:
                 bodies, case.records = self._retrieval(
                     len(slots), n, salt=salt, timed=True, output=cfg.outputs
@@ -419,8 +429,12 @@ class Session:
             if slots != list(range(len(slots))):
                 for body, slot in zip(bodies, slots, strict=True):
                     body["slot_id"] = slot
+            return bodies
+
+        try:
+            bodies = await joined(prepare)
         except InsufficientSpace as exc:
-            self.log.missing(case, str(exc))
+            await self.log.missing(case, str(exc))
             return
         if "warm" in cfg.cache and cfg.cache[0] == "warm":
             prime = case.model_copy(update={"warmup": True, "cache": None})

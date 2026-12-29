@@ -38,7 +38,7 @@ from ..provenance import runtime
 from ..resources import Binding, Sample, expired, incompatible, verified_claim, worker_blocker
 from ..service import address
 from ..state import ExecutionTime, StateStore, checked
-from ..storage import bind_storage, volumes, worker_storage
+from ..storage import Authority, bind_storage, volumes, worker_storage
 from .checks import client_error, describe, difference, unavailable, verify_host
 from .protocol import MAX_LINE, Dispatch, Marker, Progress, Request, State, Ticket, ticket
 from .transfer import Bundle, publish
@@ -121,6 +121,7 @@ class Agent:
         self.done = self.data / "markers"
         self.executor = Execution(workspace, self.root)
         self.entries: dict[str, Attempt] = {}
+        self.authority: Authority | None = None
         self.registration: Registration
         self.draining = False
         self.io_failed = False
@@ -129,6 +130,8 @@ class Agent:
         self.clients: dict[asyncio.StreamWriter, asyncio.Task] = {}
         self.lock = asyncio.Lock()
         self.usage: Sample
+        self.sample_time: float = -1.0
+        self.diagnosed: dict[str, tuple[float, str | None]] = {}
 
     def stop(self) -> None:
         self.draining = True
@@ -157,12 +160,32 @@ class Agent:
     def recovering(self) -> bool:
         return self.io_failed or any(a.problem or a.recovering for a in self.entries.values())
 
-    def refresh(self) -> None:
-        self.sample_time = time.monotonic()
-        self.usage = self.executor.usage(self.worker)
-        self.usage.agent = self.info.model_copy(
-            update={"owner": self.registration.owner, "unavailable": unavailable(self.workspace)}
-        )
+    def check_volumes(self) -> None:
+        volumes(self.root, self.workspace.storage, "worker", expected=self.authority)
+
+    def reading(self) -> tuple[float, Sample]:
+        self.check_volumes()
+        taken = time.monotonic()
+        usage = self.executor.usage(self.worker)
+        usage.agent = self.info.model_copy(update={"unavailable": unavailable(self.workspace)})
+        return taken, usage
+
+    def refresh(self, reading: tuple[float, Sample] | None = None) -> None:
+        taken, sample = reading or self.reading()
+        if taken < self.sample_time:
+            return
+        self.sample_time, self.usage = taken, sample
+        assert self.usage.agent
+        self.usage.agent.owner = self.registration.owner
+        # A host reading begun before preflight can finish afterward. Merge
+        # each newer client diagnosis without renewing the age of host data.
+        for endpoint, (start, cause) in list(self.diagnosed.items()):
+            if taken >= start:
+                del self.diagnosed[endpoint]
+            elif cause:
+                self.usage.agent.unavailable[endpoint] = cause
+            else:
+                self.usage.agent.unavailable.pop(endpoint, None)
         if self.draining or self.recovering:
             self.usage.connection_error = "worker_recovering"
             self.usage.stale = True
@@ -177,7 +200,7 @@ class Agent:
         while True:
             await asyncio.sleep(1)
             try:
-                self.refresh()
+                self.refresh(await joined(self.reading))
             except Exception:
                 self.usage.stale = True
 
@@ -191,7 +214,8 @@ class Agent:
         self.registration = checked(self.identity, Registration)
         if self.registration.worker != self.worker.id:
             raise Conflict("Worker root belongs to another inventory ID")
-        volumes(self.root, self.workspace.storage, "worker", publish=True)
+        self.authority = volumes(self.root, self.workspace.storage, "worker", publish=True)
+        assert self.authority
         self.info = describe(
             self.workspace, self.worker, self.registration.instance, self.registration.owner
         )
@@ -230,7 +254,7 @@ class Agent:
         self.executor.initialize()
         self.refresh()
 
-    def work(self, launch: Dispatch, activity: Activity) -> Work:
+    def work(self, launch: Dispatch, activity: Activity, reading: Sample | None = None) -> Work:
         job = launch.job
         claim = launch.active.claim
         entry = Selection(name=job.benchmark, tasks=[job.task], parallelism=job.parallelism)
@@ -244,13 +268,15 @@ class Agent:
         )
         expected = spec.jobs[0]
         protocol = spec.protocols[job.benchmark]
-        if job.benchmark == BASE and self.usage.agent:
+        # Monitor updates may replace the latest sample while verification runs.
+        usage = reading if reading is not None else self.usage.model_copy(deep=True)
+        if job.benchmark == BASE and usage.agent:
             # The file or credential may have changed since the last sample.
             error = client_error(self.workspace.profile(launch.endpoint))
             if error:
-                self.usage.agent.unavailable[launch.endpoint] = error
+                usage.agent.unavailable[launch.endpoint] = error
                 raise Invalid("Unavailable measurement client")
-            self.usage.agent.unavailable.pop(launch.endpoint, None)
+            usage.agent.unavailable.pop(launch.endpoint, None)
         ignore = {"entry", "id", "repetition", "sources"}
         if (
             launch.active.runtime != runtime()
@@ -259,7 +285,7 @@ class Agent:
             or job.model_dump(exclude=ignore) != expected.model_dump(exclude=ignore)
             or not verified_claim(self.worker, job, self.workspace.resources, claim)
             or incompatible(self.worker, job)
-            or difference(self.workspace, self.worker, self.usage, spec, job)
+            or difference(self.workspace, self.worker, usage, spec, job)
         ):
             raise Invalid("Worker execution identity changed")
         profile = self.workspace.profile(launch.endpoint)
@@ -279,7 +305,7 @@ class Agent:
             raise Invalid("Invalid endpoint reservation")
         if job.benchmark in self.workspace.prepared:
             locked = self.workspace.prepared[job.benchmark][0]
-            if locked.sha256 not in self.usage.qualified or job.task in self.usage.absent.get(
+            if locked.sha256 not in usage.qualified or job.task in usage.absent.get(
                 locked.sha256, {}
             ):
                 raise Invalid("Unavailable native installation")
@@ -317,7 +343,7 @@ class Agent:
                     item.process = None
             if outcome is None:
                 item.activity.mark("reconciling")
-                while not self.executor.stopped(launch.active):
+                while not await joined(self.executor.stopped, launch.active):
                     await asyncio.sleep(0.2)
                 outcome = await joined(
                     self.executor.recover,
@@ -338,13 +364,14 @@ class Agent:
                             )
                         )
                     )
-            if not self.executor.stopped(launch.active):
+            if not await joined(self.executor.stopped, launch.active):
                 raise IntegrityError("Cannot confirm local cleanup")
             item.activity.mark("collection")
             if started:
                 outcome = replace(
                     outcome, interval=ExecutionTime(started_at=started, finished_at=now())
                 )
+            await joined(self.check_volumes)
             item.bundle = await joined(publish, item.folder, item.key, outcome)
         except Exception:
             # Unknown cleanup or grade state is never a release acknowledgement.
@@ -352,9 +379,49 @@ class Agent:
         finally:
             if item.recovering or item.problem:
                 item.recovering = False
-                self.refresh()
+                try:
+                    self.refresh(await joined(self.reading))
+                except (CoreError, ValueError, OSError):
+                    self.usage.stale = True
 
-    def start(self, request: Request) -> State:
+    def _blocker(self, launch: Dispatch) -> str | None:
+        if self.draining or self.closing:
+            return "worker_draining"
+        if self.recovering:
+            return "worker_recovering"
+        if launch.job.benchmark == BASE and self.usage.agent:
+            unavailable = self.usage.agent.unavailable.get(launch.endpoint)
+            if unavailable:
+                return unavailable
+        claims = [a.launch.active.claim for a in self.entries.values() if not a.bundle]
+        return worker_blocker(
+            self.worker,
+            self.workspace.resources,
+            claims,
+            launch.active.claim.model_copy(deep=True),
+            self.latest(),
+        )
+
+    def _commit(self, folder: Path, launch: Dispatch) -> None:
+        journal(folder, launch)
+        self.check_volumes()
+
+    def _withdraw(self, folder: Path, launch: Dispatch) -> None:
+        # Called with the worker gate held, before ever accepting or executing
+        # this launch. Undo only the original, still empty dispatch record.
+        self.check_volumes()
+        if (
+            folder.is_symlink()
+            or recorded(folder) != launch
+            or {p.name for p in folder.iterdir()} != {"dispatch.json", "native"}
+            or any((folder / "native").iterdir())
+        ):
+            raise IntegrityError("Cannot withdraw an unexpected worker assignment")
+        with tempfile.TemporaryDirectory(dir=self.live, prefix=".incoming-") as directory:
+            os.rename(folder, Path(directory) / "withdrawn")
+            sync_dir(self.live)
+
+    async def start(self, request: Request) -> State:
         launch = request.launch
         key = request.ticket
         assert launch and key
@@ -362,19 +429,33 @@ class Agent:
             reason = "worker_draining" if self.draining else "worker_recovering"
             return State(state="waiting", ticket=key, reason=reason)
         activity = Activity()
-        work = self.work(launch, activity)
-        claims = [a.launch.active.claim for a in self.entries.values() if not a.bundle]
-        conflict = worker_blocker(
-            self.worker,
-            self.workspace.resources,
-            claims,
-            launch.active.claim.model_copy(deep=True),
-            self.latest(),
-        )
-        if conflict:
-            return State(state="waiting", ticket=key, reason=conflict)
         folder = self.live / key.attempt
-        journal(folder, launch)
+        # Verify against a private copy. Publish a new diagnosis on the event
+        # loop even if preflight rejects the job before the next monitor tick.
+        reading = self.usage.model_copy(deep=True)
+        validating = time.monotonic()
+        try:
+            work = await joined(self.work, launch, activity, reading)
+        finally:
+            if (
+                self.sample_time <= validating
+                and launch.job.benchmark == BASE
+                and reading.agent
+                and self.usage.agent
+            ):
+                cause = reading.agent.unavailable.get(launch.endpoint)
+                self.diagnosed[launch.endpoint] = validating, cause
+                if cause:
+                    self.usage.agent.unavailable[launch.endpoint] = cause
+                else:
+                    self.usage.agent.unavailable.pop(launch.endpoint, None)
+        await joined(self.check_volumes)
+        if conflict := self._blocker(launch):
+            return State(state="waiting", ticket=key, reason=conflict)
+        await joined(self._commit, folder, launch, settling=True)
+        if conflict := self._blocker(launch):
+            await joined(self._withdraw, folder, launch, settling=True)
+            return State(state="waiting", ticket=key, reason=conflict)
         item = Attempt(launch, folder, activity)
         self.entries[key.attempt] = item
         item.task = asyncio.create_task(self.run(item, work))
@@ -399,6 +480,7 @@ class Agent:
                     ):
                         raise Conflict("Worker cannot bind this installation")
                     try:
+                        await joined(self.check_volumes)
                         self.bind(req.registration)
                     except (OSError, IntegrityError):
                         self.io_failed = True
@@ -407,6 +489,7 @@ class Agent:
             if self.io_failed:
                 raise Conflict("Restart the worker to reconcile a storage error")
             try:
+                await joined(self.check_volumes)
                 return await self.apply(req)
             except (OSError, IntegrityError):
                 # The filesystem may already contain the new journal or marker
@@ -434,16 +517,19 @@ class Agent:
             if path.exists() or path.is_symlink():
                 raise IntegrityError("Reconcile a durable worker assignment first")
             if req.action == "dispatch":
-                return self.start(req).model_dump()
+                return (await self.start(req)).model_dump()
             if req.action in ("observe", "interrupt"):
                 # Fence off a delayed launch packet before confirming non-delivery.
-                write_json(marker, Marker(ticket=key).model_dump(), replace=False)
+                await joined(
+                    lambda: write_json(marker, Marker(ticket=key).model_dump(), replace=False),
+                    settling=True,
+                )
                 return State(state="absent", ticket=key).model_dump()
             raise Invalid("No matching worker receipt")
         if item.key != key or (req.launch and req.launch != item.launch):
             raise Conflict("Attempt ID already assigned to another job")
         if req.action == "interrupt" and not item.bundle:
-            write_json(item.folder / "stop.json", req.model_dump())
+            await joined(write_json, item.folder / "stop.json", req.model_dump(), settling=True)
             item.stop = req.stop
             if item.process and not item.process.cancelling():
                 item.process.cancel()
@@ -455,9 +541,14 @@ class Agent:
             if not item.bundle or req.checksum != item.bundle.completion.seal:
                 raise Conflict("Coordinator did not acknowledge the committed evidence")
             record = Marker(ticket=key, seal=req.checksum)
-            write_json(marker, record.model_dump(), replace=False)
-            await joined(shutil.rmtree, item.folder)
-            sync_dir(self.live)
+
+            def retire() -> None:
+                write_json(marker, record.model_dump(), replace=False)
+                self.check_volumes()
+                shutil.rmtree(item.folder)
+                sync_dir(self.live)
+
+            await joined(retire, settling=True)
             del self.entries[key.attempt]
             return State(state="acknowledged", ticket=key).model_dump()
         return item.state().model_dump()
@@ -514,7 +605,11 @@ class Agent:
                 async with server:
                     try:
                         await self.shutdown.wait()
-                        await asyncio.gather(*(a.task for a in self.entries.values() if a.task))
+                        # A dispatch in preflight can still be withdrawing its
+                        # journal. Keep the socket available to active clients.
+                        async with self.lock:
+                            accepted = [a.task for a in self.entries.values() if a.task]
+                        await asyncio.gather(*accepted)
                     finally:
                         self.draining = True
                         self.closing = True

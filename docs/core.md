@@ -61,7 +61,7 @@ llm-analysis pause --all --wait
 llm-analysis shutdown
 ```
 
-Preview validates the plan without writing state. `--apply` persists work before dispatch. `--wait` on submission waits through a pause while the service remains reachable. Service interruption ends the client connection. Use the original plan ID to inspect recovery. A second plan on an occupied endpoint is rejected with the current plan ID. Different endpoints share worker reservations. An explicit pause keeps endpoint ownership. A running job finishes during a graceful pause or cancellation. `--immediate` requests interruption. Completed grades survive either action.
+Preview validates the plan without writing state. `--apply` persists work before dispatch. `--wait` on submission waits through a pause while the service remains reachable. Service interruption ends the client connection. Use the original plan ID to inspect recovery. A second plan on an occupied endpoint is rejected with the current plan ID. Different endpoints share worker reservations. An explicit pause keeps endpoint ownership. A running job finishes during a graceful pause or cancellation. `--immediate` requests interruption. Completed grades survive either action. The service records an immediate request and signals local work before acknowledging it. It also sends a stop request for a remote attempt. Only the worker’s confirmation or a recovered result releases the reservation. Use `--wait` to wait for the control to finish.
 
 `pause --all` holds new submissions until explicit resume or service restart. `resume --all` explicitly resumes every paused plan. Ordinary shutdown drains current work and leaves pending work eligible on restart. Explicitly paused plans remain paused. Terminating a watcher or waiting client leaves the plan intact.
 
@@ -75,6 +75,8 @@ Preview validates the plan without writing state. `--apply` persists work before
 ## Runner integration
 
 `Scheduler` has one owner. Call its methods serially. `SchedulerService` hosts this same scheduler over a local socket with an async runner. The CLI’s `serve` command chooses the offline fixture service or the configured [measurement](measurements.md) and [benchmark](execution.md) runners. Framework and model adapters can embed `SchedulerService(engine, run)`. Supply a stable executor ID, genuine resource samples and a callable returning an `Outcome`. The core has no plugin loader.
+
+During `serve`, use `await service.command(Request(...))` in the process, or use the socket client. Both paths serialize changes through one writer. Avoid calling the underlying synchronous engine or inspecting mutable engine fields during service. A resource sampler runs on the writer thread. Its first CPU measurement spans 100 ms. Closely spaced starts can share that measurement for up to 250 ms. Keep runner progress on the event loop. Verification and publication can delay another status or control request while a transaction commits. They leave the event loop free to service inference timers, responses and monitoring.
 
 ```python
 from pathlib import Path
@@ -120,6 +122,10 @@ A storage root records its layout in `.llm-analysis-storage.json`. Keep it toget
 Each `archive/PLAN_ID` includes the resolved plan, system and environment records, final status, individual receipts, native evidence, result and resource CSVs and a SHA-256 manifest. `verify` works on a copied directory. For offline status and catalog reconstruction keep the original run ID as its directory name under `archive/`. Archive checksums detect changes relative to the manifest. They do not authenticate the publisher.
 
 Reuse matches the declared deployment, protocol, inputs, settings and repetition. Missing deployment identity disables reuse. Hostnames, ports, addresses and credentials do not enter the key. A reused row points to the original run, job and attempt. Transfer the source run too when access to the underlying native evidence is needed. The global CSV includes the original attempts once. Rebuild it with `catalog` from verified run directories after transfer. Containers and dataset bytes are never embedded in the archive by the core.
+
+Startup verifies all archived evidence and builds an in-memory lookup for the current executor. A preview or submission rechecks the full contents of potential reuse sources. Publishing a new run rechecks its evidence and the evidence it references. For unrelated runs the catalog writer checks the saved result table against its verified digest. The lookup is discarded on exit. Explicit `catalog` and `verify` still check full evidence. Use these commands for a fresh integrity audit. Move or import complete archive directories only while the scheduler is stopped.
+
+If a bound archive disappears, restore the original mount before starting the scheduler again. A grade committed to the state volume remains available for recovery, even when the archive was previously empty. A failed state write blocks subsequent status and control requests until reconciliation. Do not initialize a replacement volume over the old files.
 
 ## Combined deployments
 

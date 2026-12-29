@@ -360,6 +360,7 @@ def test_remote_tokenizer_change_blocks_only_a_before_launch(tmp_path, kind, sam
             engine.submit(plan, "sample")
             work = engine.issue()
             assert work and work.active.claim.remote
+            previous = await asyncio.to_thread(agent.reading)
             if kind == "disappeared":
                 path.unlink()
             else:
@@ -375,6 +376,12 @@ def test_remote_tokenizer_change_blocks_only_a_before_launch(tmp_path, kind, sam
             assert not agent.entries and not list(agent.live.iterdir())
             assert not agent.recovering and agent.usage.connection_error is None
             assert agent.usage.agent.unavailable == {"sample": expected}
+            # A monitor poll taken before dispatch cannot clear a later
+            # per-endpoint diagnosis or advance the age of host data.
+            agent.refresh(previous)
+            assert agent.usage.agent.unavailable == {"sample": expected}
+            if not sample_before_start:
+                assert agent.sample_time == previous[0]
             path.write_bytes(original)
             agent.refresh()
             assert not agent.usage.agent.unavailable and not agent.recovering

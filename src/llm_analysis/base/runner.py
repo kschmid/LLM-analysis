@@ -7,7 +7,7 @@ import httpx
 
 from ..config import Interface, Point
 from ..execution import Outcome, Work
-from ..files import IntegrityError, Invalid, digest, file_digest, read_json, write_json
+from ..files import IntegrityError, Invalid, digest, file_digest, joined, read_json, write_json
 from ..outcomes import commit_outcome
 from ..protocols import Result
 from ..transport import Connection
@@ -16,7 +16,7 @@ from .evidence import Journal
 from .replay import replay, source_attempt
 from .review import validate_decision
 from .session import Session
-from .settings import BASE, VERSION
+from .settings import BASE, VERSION, MeasurementProfile
 
 if TYPE_CHECKING:
     from ..installation import Workspace
@@ -34,8 +34,9 @@ class BaseRunner:
         self.store = root / workspace.storage.datasets.store / "corpora"
         self.transport = transport
 
-    async def __call__(self, work: Work) -> Outcome:
-        work.activity.mark("preparation")
+    def _prepare(
+        self, work: Work
+    ) -> tuple[MeasurementProfile, Codec, Path | None, str | None, Corpus]:
         cfg = self.workspace.measurements
         if (
             not cfg
@@ -72,6 +73,12 @@ class BaseRunner:
         write_json(work.native / "corpus.json", corpus.model_dump(), replace=False)
         write_json(work.native / "system.json", work.profile.identity(), replace=False)
         write_json(work.native / "measurement.json", cfg.model_dump(), replace=False)
+        return cfg, codec, source, origin_sha, corpus
+
+    async def __call__(self, work: Work) -> Outcome:
+        work.activity.mark("preparation")
+        cfg, codec, source, origin_sha, corpus = await joined(self._prepare, work)
+        decision = work.job.capacity_review
         client = Connection(
             work.profile,
             cfg.request_timeout_seconds,
@@ -122,6 +129,27 @@ class BaseRunner:
                     uncertainties.append(issue)
                 verified = []
         work.activity.mark("collection")
+        return await joined(
+            self._finish,
+            work,
+            journal,
+            verified,
+            uncertainties,
+            origin_sha,
+            review_fields,
+            settling=True,
+        )
+
+    def _finish(
+        self,
+        work: Work,
+        journal: Journal,
+        verified: list[Point],
+        uncertainties: list[str],
+        origin_sha: str | None,
+        review_fields: dict,
+    ) -> Outcome:
+        client = journal.client
         index = journal.finish(
             [] if "non_monotonic" in uncertainties else verified,
             uncertainties=uncertainties,

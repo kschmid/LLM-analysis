@@ -1,4 +1,4 @@
-"""Single-writer scheduler. All mutation happens on the coordinator's event loop."""
+"""Single-writer scheduler. The coordinator serializes every durable transition."""
 
 import contextlib
 from collections.abc import Callable, Iterator
@@ -7,6 +7,7 @@ from typing import Literal
 
 from .admission import Preview, candidates, forecast, placements, preview
 from .artifacts import DatasetCache
+from .catalog import Catalog
 from .config import Plan
 from .estimates import Durations
 from .execution import Outcome, Recover, Usage, Work
@@ -27,8 +28,9 @@ from .state import (
     Resolution,
     Snapshot,
     StateStore,
+    checked,
 )
-from .storage import Archive, bind_storage, storage_at, volumes
+from .storage import Archive, Authority, bind_storage, storage_at, volumes
 
 Stopped = Callable[[Active], bool]
 
@@ -55,6 +57,8 @@ class Scheduler:
         self.root = root
         self.store = StateStore(root / workspace.storage.scheduler_state)
         self.archive = Archive(root, workspace.storage)
+        self.catalog: Catalog | None = None
+        self.authority: Authority | None = None
         self.datasets = DatasetCache(root / workspace.storage.datasets.store)
         self.monitors = Monitors(workspace.endpoints, offline=workspace.fixtures is not None)
         self.activity: dict[str, Activity] = {}
@@ -78,6 +82,7 @@ class Scheduler:
         with self.store.ownership():
             if (self.root / ".llm-worker").exists():
                 raise Conflict("Dedicated worker roots cannot host the scheduler")
+            self.authority = None
             volumes(self.root, self.workspace.storage, "scheduler", publish=False)
             self.snapshot = self.store.read()
             if any(p.executor != self.executor for p in self.plans.values()):
@@ -93,22 +98,49 @@ class Scheduler:
             self.jobs.clear()
             if not self.store.current.exists():
                 self._save()
-            volumes(self.root, self.workspace.storage, "scheduler", publish=True)
+            self.authority = volumes(self.root, self.workspace.storage, "scheduler", publish=True)
+            assert self.authority
             self.activity.clear()
             self.last_samples.clear()
             self.durations = Durations()
             self._recover()
+            catalog = Catalog(self.archive, self.executor)
+            catalog.refresh()
             self.durations.restore(self.archive, self.store, self.executor, self.plans, self.specs)
-            yield self
+            self.catalog = catalog
+            try:
+                yield self
+            finally:
+                self.catalog = None
+                self.authority = None
 
     def _check(self) -> None:
         if not self.store.owned or self.poisoned:
             raise Conflict("Scheduler needs exclusive ownership and recovery")
 
+    def _state_available(self) -> None:
+        if self.authority:
+            marker = self.store.current.parent / ".llm-analysis-volume.json"
+            if (
+                marker.is_symlink()
+                or not marker.is_file()
+                or not self.store.current.is_file()
+                or checked(marker, Authority) != self.authority
+            ):
+                raise IntegrityError("Restore the original scheduler state volume")
+
+    def _volumes(self) -> None:
+        volumes(self.root, self.workspace.storage, "scheduler", expected=self.authority)
+
     def _save(self) -> None:
         self._check()
         try:
+            # Even with an unavailable archive, retain the receipt and snapshot
+            # on their original volume for replay after the mount is restored.
+            self._state_available()
             self.store.save(self.snapshot)
+            if self.authority:
+                self._volumes()
             self.archive.persist_incidents(self.snapshot.incidents)
         except Exception:
             self.poisoned = True
@@ -157,7 +189,6 @@ class Scheduler:
             self._settle(live)
         self.archive.persist_incidents(self.snapshot.incidents)
         self.archive.reconcile_staging(self.store, set(self.plans))
-        self.archive.rebuild()
 
     def _interrupted(self, active: Active) -> Receipt:
         native = self.store.native(active)
@@ -253,10 +284,17 @@ class Scheduler:
         layout = storage_at(self.root)
         if layout is not None and layout != self.workspace.storage:
             raise Conflict("Storage configuration differs from the initialized root")
+        self._volumes()
         current = self.snapshot if self.store.owned else self.store.read()
         spec = resolve(self.workspace, plan, endpoint, rerun=rerun, effort=effort)
         active = next((p.id for p in current.plans.values() if p.endpoint_id == endpoint), None)
-        index = self.archive.reuse_index(self.executor) if spec.reusable else {}
+        index = {}
+        if spec.reusable:
+            index = (
+                self.catalog.lookup(spec)
+                if self.catalog
+                else self.archive.reuse_index(self.executor)
+            )
         claims = [
             job.active.claim
             for p in current.plans.values()
@@ -316,6 +354,8 @@ class Scheduler:
         self._check()
         if self.draining:
             return None
+        if self.plans:
+            self._volumes()
         ids = sorted(self.plans, key=lambda key: self.plans[key].started_at)
         if self.cursor in ids:
             pos = ids.index(self.cursor) + 1
@@ -434,6 +474,7 @@ class Scheduler:
         if progress.active.claim != active.claim:
             raise IntegrityError("Result does not match the reservation")
         try:
+            self._state_available()
             receipt = self._record(progress.active, outcome)
         except Invalid:
             raise
@@ -687,8 +728,12 @@ class Scheduler:
                 for ref in p.attempts
                 if ref.id in self.snapshot.incidents
             }
+            self._volumes()
             self.archive.publish(self.store, spec, live)
-            self.archive.rebuild()
+            self._volumes()
+            if self.catalog:
+                self.catalog.refresh(live.id)
+            self._volumes()
             del self.plans[live.id]
             self._save()
         except Exception:
@@ -700,6 +745,7 @@ class Scheduler:
             del self.jobs[job.id]
         # Only this plan's verified, redundant staging copy is disposable.
         try:
+            self._volumes()
             self.archive.clear_staging(self.store, live.id)
         except Exception:
             self.poisoned = True

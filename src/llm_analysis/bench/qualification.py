@@ -56,7 +56,7 @@ class Qualification:
     def tracked(self) -> Amount:
         from ..resources import total
 
-        return total(self.measured.values()) if self.measured else zero()
+        return total(self.measured.copy().values()) if self.measured else zero()
 
     def verify(self) -> None:
         providers: dict[tuple[int, int] | Path, set[str]] = {}
@@ -114,7 +114,7 @@ class Qualification:
         result = Sample(used=zero()) if preview else self.local(worker)
         result.absent = self.missing.copy()
         result.qualification_errors = self.problems.copy()
-        for key, platforms in self.ready.items():
+        for key, platforms in self.ready.copy().items():
             result.qualified.append(key)
             for platform, available in platforms.items():
                 result.images.setdefault(platform, []).extend(sorted(available))

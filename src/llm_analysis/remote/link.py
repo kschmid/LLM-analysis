@@ -5,7 +5,7 @@ import contextlib
 import shlex
 import socket
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from ..files import CoreError, Invalid, canonical, loads
@@ -67,7 +67,9 @@ def bridge(root: Path) -> None:
 
 
 class Link:
-    def __init__(self, remote: Remote, *, may_launch: Callable[[Request], bool] | None = None):
+    def __init__(
+        self, remote: Remote, *, may_launch: Callable[[Request], Awaitable[bool]] | None = None
+    ):
         self.remote = remote
         self.may_launch = may_launch
         self.lock = asyncio.Lock()
@@ -89,7 +91,7 @@ class Link:
                     process.kill()
                 await process.wait()
 
-    async def exchange(self, request: Request) -> dict:
+    async def exchange(self, request: Request, deadline: asyncio.Timeout) -> dict:
         data = canonical(request.model_dump())
         if len(data) >= MAX_LINE:
             raise LinkError("assignment_too_large")
@@ -105,8 +107,20 @@ class Link:
         assert reader and writer
         # A dispatch may have queued behind a heartbeat or an SSH handshake.
         # Apply controls at the last non-suspending point before transmission.
-        if request.action == "dispatch" and self.may_launch and not self.may_launch(request):
-            data = canonical(Request(action="observe", ticket=request.ticket).model_dump())
+        if request.action == "dispatch" and self.may_launch:
+            # The scheduler can be publishing another plan. Time spent waiting
+            # for local state must never count as a failed worker transmission.
+            loop = asyncio.get_running_loop()
+            until = deadline.when()
+            assert until is not None
+            remaining = until - loop.time()
+            if remaining <= 0:
+                raise TimeoutError
+            deadline.reschedule(None)
+            allowed = await self.may_launch(request)
+            deadline.reschedule(loop.time() + remaining)
+            if not allowed:
+                data = canonical(Request(action="observe", ticket=request.ticket).model_dump())
         writer.write(data + b"\n")
         await writer.drain()
         line = await reader.readline()
@@ -128,8 +142,8 @@ class Link:
     async def __call__(self, request: Request) -> dict:
         async with self.lock:
             try:
-                async with asyncio.timeout(self.remote.timeout_seconds):
-                    return await self.exchange(request)
+                async with asyncio.timeout(self.remote.timeout_seconds) as deadline:
+                    return await self.exchange(request, deadline)
             except (asyncio.CancelledError, LinkError):
                 await self.close()
                 raise
