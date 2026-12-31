@@ -65,6 +65,17 @@ Both subsystems share measurement records. The [offline comparator](docs/compari
 
 The machine or VM is the trust boundary. Keep private profiles in the Git-ignored `local/` directory. They may contain API keys directly or use environment variables. Copy a synthetic example there before adapting it. Git ignore rules cannot protect edits to tracked examples. See [installation and configuration](architecture/LLM-ANALYSIS.md#installation-and-configuration).
 
+### LOCA-bench on long contexts
+
+For long-context runs, we recommend the [LOCA-bench fork](https://github.com/kschmid/LOCA-bench)
+in the runner image. Its [tested revision](https://github.com/kschmid/LOCA-bench/commit/f23e357f3e63b77ee18133498b6165379177bc7a)
+keeps the 60-second default and honors `loca run --timeout 600` for both model
+responses and context summaries. Set any relay timeout accordingly.
+
+Our longer local profile allows 600 seconds per request and four hours per
+episode, including setup. The 500-tool budget stays unchanged. Record the
+client revision and both timeouts when comparing results across profiles.
+
 ## Example configurations
 
 These synthetic YAML files illustrate the configuration format. The domains are placeholders and the benchmarks are fictional. No live service or local installation is required to read the examples.
