@@ -20,6 +20,8 @@ Use Python 3.11 or newer on Linux or macOS with a local filesystem. Choose the e
 
 The `bench` extra includes both sets of framework helpers. Install [external applications](docs/initialization.md) in separate environments on the local Linux benchmark host. The extras never install those applications or a container runtime. A deployment needs only the capabilities used by its selected jobs. The source and dependency inventory in each attempt identifies the installation. For development, follow the [test instructions](docs/core.md#development).
 
+For LOCA with LLM-analysis, use the [`main` branch of kschmid/LOCA-bench](https://github.com/kschmid/LOCA-bench/tree/main). It honors `--timeout` and defaults to 60 seconds per request.
+
 ## Run the offline example
 
 In a shell with the environment activated (`source .venv/bin/activate` for uv), run these commands to validate and preview. Preview creates no scheduler state.
